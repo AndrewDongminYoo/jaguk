@@ -157,6 +157,9 @@ test("session lists what one session was asked and what it changed", () => {
       ["Let the call", 2],
     ],
   );
+  // The second turn edited the timer through the shell. Its commands are counted, because they left no edit record.
+  assert.deepEqual(s.turns[0].writerCommands, {});
+  assert.deepEqual(s.turns[1].writerCommands, { script: 1, formatter: 1, "in-place edit": 1 });
   assert.equal(run(["session", "nope"]).status, 1);
 });
 

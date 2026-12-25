@@ -414,6 +414,13 @@ export class Store {
     ).get(sessionId) as unknown as PromptRow | undefined;
   }
 
+  /** The commands of one session that can write files, oldest first. */
+  writersOfSession(sessionId: string): CmdRow[] {
+    return this.q(`SELECT ${CMD_COLUMNS} FROM cmd WHERE session_id = ? AND kind IS NOT NULL ORDER BY ts, id`).all(
+      sessionId,
+    ) as unknown as CmdRow[];
+  }
+
   cmdsBetween(from: number, to: number): CmdRow[] {
     return this.q(`SELECT ${CMD_COLUMNS} FROM cmd WHERE ts >= ? AND ts <= ? ORDER BY ts`).all(
       from,

@@ -25,6 +25,8 @@ interface Turn {
   subagent: string | null;
   first: number;
   files: Map<string, { edits: number; added: number; removed: number; created: boolean }>;
+  /** Shell commands that can write files, counted by kind. A session that edits through the shell shows up here. */
+  writers: Map<string, number>;
 }
 
 export async function sessionCommand(ctx: Context, args: { id: string; json: boolean }): Promise<number> {
@@ -45,7 +47,13 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
   // Every prompt is a turn, in the order it was given. Edits join the turn of the prompt that was current.
   const turns = new Map<string, Turn>();
   for (const p of prompts) {
-    turns.set(`${p.sourceId}:${p.seq}`, { prompt: p, subagent: p.sub, first: p.ts, files: new Map() });
+    turns.set(`${p.sourceId}:${p.seq}`, {
+      prompt: p,
+      subagent: p.sub,
+      first: p.ts,
+      files: new Map(),
+      writers: new Map(),
+    });
   }
   for (const e of edits) {
     const key = `${e.sourceId}:${e.promptSeq}`;
@@ -56,6 +64,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
         subagent: e.sub,
         first: e.ts,
         files: new Map(),
+        writers: new Map(),
       };
       turns.set(key, turn);
     }
@@ -66,6 +75,10 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
     f.removed += e.removed;
     if (e.kind === "create") f.created = true;
     turn.files.set(e.path, f);
+  }
+  for (const c of ctx.store.writersOfSession(session.id)) {
+    const turn = turns.get(`${c.sourceId}:${c.promptSeq}`);
+    if (turn && c.kind) turn.writers.set(c.kind, (turn.writers.get(c.kind) ?? 0) + 1);
   }
   const ordered = [...turns.values()].sort((a, b) => a.first - b.first);
   const paths = new Set(edits.map((e) => e.path));
@@ -93,6 +106,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
         prompt: t.prompt?.text ?? null,
         subagent: t.subagent,
         files: [...t.files].map(([path, f]) => ({ path, ...f })),
+        writerCommands: Object.fromEntries(t.writers),
       })),
     });
     return 0;
@@ -129,6 +143,11 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
       );
     }
     if (files.length > 8) out.push(`                ${dim(`… and ${plural(files.length - 8, "more file")}`)}`);
+    if (t.writers.size > 0) {
+      const kinds = [...t.writers].sort((a, b) => b[1] - a[1]).map(([kind, n]) => `${n} ${kind}`);
+      const count = [...t.writers.values()].reduce((a, b) => a + b, 0);
+      out.push(`                ${dim(`${plural(count, "shell command")} that can write files: ${kinds.join(", ")}`)}`);
+    }
   }
   out.push("");
   await page(out.join("\n"));

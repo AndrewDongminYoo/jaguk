@@ -220,9 +220,11 @@ A link that ends in `#when` opens it coloured by time.
   Dec 25 22:58  “Let the caller pass seconds too, and mark the button as pressed while paused.”
                 mod src/format.test.ts                                      +4    −0
                 mod src/pause.ts                                            +1    −0
+                3 shell commands that can write files: 1 script, 1 formatter, 1 in-place edit
 ```
 
 The start of a session id is enough, as long as it matches one session.
+The last line of a turn counts the shell commands that can write files, because a session that edits through the shell has few edits to list.
 
 ## How a line gets its author
 
@@ -286,6 +288,9 @@ A line under `sessions` was written by that session, and `evidence` says how sur
 A line under `unknown` has no author on record: say so, and quote `suspects` if there are any.
 Before you start work in a repository, run `jaguk live --json` and read `sharedWorkingTrees` and `contestedFiles`.
 ```
+
+A longer form of the same guidance is a Claude Code skill in `integrations/claude-code/skills/jaguk/`.
+Copy that directory into `~/.claude/skills/` to install it.
 
 ## What it reads and what it writes
 
