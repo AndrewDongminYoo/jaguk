@@ -188,3 +188,35 @@ test("re-wrapping is not claimed when the text differs", () => {
   );
   assert.equal(who(replay(other, history([v0, v1]))), ".........");
 });
+
+test("hunks that change the line count are found at their recorded positions", () => {
+  const v0 = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  const v1 = v0.flatMap((l, i) =>
+    i === 4 || i === 14 || i === 24 ? [l, `added after ${i}`, `and one more after ${i}`] : [l],
+  );
+  const credit = replay(v1, history([v0, v1]));
+  const credited = credit.flatMap((c, i) => (c ? [[i, c.evidence]] : []));
+  // Undone from the bottom, every hunk is where the edit recorded it. Undone from the top, the lower ones would have moved.
+  assert.deepEqual(credited, [
+    [5, "exact"],
+    [6, "exact"],
+    [17, "exact"],
+    [18, "exact"],
+    [29, "exact"],
+    [30, "exact"],
+  ]);
+});
+
+test("a line that appeared after the file was created is not given to an edit from before", () => {
+  // The file was deleted and written again. An edit of the old file added the same text that someone typed into the new one.
+  const before: ReplayEvent = {
+    id: 1,
+    kind: "update",
+    hunks: makeHunks(lines("x\ny\nz\n"), lines("x\nsomebody typed this line\ny\nz\n")),
+    content: null,
+    foreign: false,
+  };
+  const create: ReplayEvent = { id: 2, kind: "create", hunks: null, content: "alpha\ngamma\n", foreign: false };
+  const credit = replay(lines("alpha\nsomebody typed this line\ngamma\n"), [create, before]);
+  assert.equal(who(credit), "2.2");
+});

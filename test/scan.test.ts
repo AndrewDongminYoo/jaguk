@@ -7,7 +7,9 @@ import { updateIndex } from "../src/indexer.ts";
 import { cleanPrompt, clipCommand, scanClaude } from "../src/scan-claude.ts";
 import { scanCodex } from "../src/scan-codex.ts";
 import { Store, fileNames, isScratch } from "../src/store.ts";
-import { excerpt, mutatorKind } from "../src/suspects.ts";
+import { excerpt, mutatorKind, suspectsNear } from "../src/suspects.ts";
+import { emptyState } from "../src/types.ts";
+import type { CmdRec } from "../src/types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "jaguk-scan-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -283,6 +285,57 @@ test("the index reads each transcript once, then only what was added", () => {
     assert.equal(store.editsForPath("/work/app/a.ts").length, 0);
     assert.equal(store.counts().prompts, 1);
     assert.equal(store.counts().cmds, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("a command that names the file outranks the commands that only ran nearby", () => {
+  const store = new Store(":memory:");
+  try {
+    const at = Date.parse("2026-01-01T00:10:00Z");
+    const cmd = (seconds: number, command: string): CmdRec => ({
+      sessionId: SESSION,
+      ts: at - seconds * 1000,
+      cwd: "/work/app",
+      command,
+      promptSeq: 0,
+      model: null,
+    });
+    store.transaction(() =>
+      store.apply(
+        "/t/one.jsonl",
+        "claude",
+        1,
+        1,
+        {
+          offset: 1,
+          state: emptyState(),
+          sessions: [],
+          prompts: [],
+          edits: [],
+          cmds: [
+            cmd(5, "npx prettier --write ."),
+            cmd(20, "sed -i '' 's/a/b/' src/a.ts"),
+            cmd(30, "rg -n TODO src/"),
+            cmd(600, "sed -i '' 's/c/d/' src/a.ts"),
+          ],
+        },
+        undefined,
+      ),
+    );
+    // Only the command that names the file is shown, although the formatter ran closer to the write.
+    assert.deepEqual(
+      suspectsNear(store, "/work/app/src/a.ts", "/work/app", at).map((s) => [s.command, s.kind]),
+      [["sed -i '' 's/a/b/' src/a.ts", "in-place edit"]],
+    );
+    // For a file that no command names, the commands that can write are listed, and the reader is not.
+    assert.deepEqual(
+      suspectsNear(store, "/work/app/src/b.ts", "/work/app", at).map((s) => s.kind),
+      ["formatter", "in-place edit"],
+    );
+    // A command in another project is not a suspect.
+    assert.deepEqual(suspectsNear(store, "/work/other/src/b.ts", "/work/other", at), []);
   } finally {
     store.close();
   }
