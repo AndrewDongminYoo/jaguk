@@ -113,7 +113,7 @@ jaguk demo
       4 reformatted since
       ↳ “Show the remaining time as mm:ss, and say "ready" at zero.”
   B ████████                    8 lines  33%  claude opus-5-6 · a11ce000 · Dec 25 22:59 → 23:03  ● live
-      3 written through a script or shell command
+      4 by subagent test-writer, 3 written through a script or shell command
       ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
   ? ███                         3 lines  13%  an unknown hand: nothing on record wrote these lines
 
@@ -218,9 +218,10 @@ A link that ends in `#when` opens it coloured by time.
                 new src/pause.ts                                           +15    −0
                 mod src/timer.ts                                           +11    −1
   Dec 25 22:58  “Let the caller pass seconds too, and mark the button as pressed while paused.”
-                mod src/format.test.ts                                      +4    −0
                 mod src/pause.ts                                            +1    −0
                 3 shell commands that can write files: 1 script, 1 formatter, 1 in-place edit
+  Dec 25 23:02  subagent test-writer  “Add a test to src/format.test.ts for zero seconds. Change nothing e…”
+                mod src/format.test.ts                                      +4    −0
 ```
 
 The start of a session id is enough, as long as it matches one session.
