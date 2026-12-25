@@ -14,6 +14,7 @@ import { scanClaude } from "../src/scan-claude.ts";
 import { Store } from "../src/store.ts";
 import { mutatorKind, mutatorKinds, redirectTargets } from "../src/suspects.ts";
 import { emptyState } from "../src/types.ts";
+import { parseWorktreeAdds } from "../src/worktrees.ts";
 import type { CmdRec, EditRec } from "../src/types.ts";
 
 /**
@@ -481,6 +482,104 @@ test("a command that named a script long before the script existed did not run i
       ],
     });
     assert.deepEqual(authors(store, join(dir, "tea.ts")), [null]);
+  } finally {
+    store.close();
+  }
+});
+
+test("an edit rebuilt from a call is found in the file, also when its strings are parts of lines", () => {
+  const dir = project(
+    "loose",
+    "cart.ts",
+    "const tax = 0.1;\n  const total = price * quantity * (1 + tax);\nexport { total };\n",
+  );
+  const file = join(dir, "cart.ts");
+  const store = new Store(":memory:");
+  try {
+    // The call replaced `price * count` with `price * quantity`, in the middle of a line.
+    record(store, "sub", {
+      edits: [
+        {
+          ts: minute(1),
+          path: file,
+          kind: "update",
+          tool: "Edit",
+          hunks: makeHunks(["price * count"], ["price * quantity"]),
+          loose: true,
+        },
+      ],
+    });
+    assert.deepEqual(authors(store, file), [null, "sub", null]);
+    // A string that no line holds, or that several lines hold, gives nothing.
+    record(store, "other", {
+      edits: [
+        { ts: minute(2), path: file, kind: "update", tool: "Edit", hunks: makeHunks(["a"], ["const"]), loose: true },
+      ],
+    });
+    assert.deepEqual(authors(store, file), [null, "sub", null]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a rewrite of a whole file is given only the lines that no earlier edit explains", () => {
+  const first = "alpha();\nbeta();\ngamma();\n";
+  const second = "alpha();\nbeta(2);\ngamma();\ndelta();\n";
+  const dir = project("rewritten", "steps.ts", second);
+  const file = join(dir, "steps.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "author", { edits: [{ ts: minute(1), path: file, kind: "create", content: first }] });
+    record(store, "rewriter", {
+      edits: [{ ts: minute(2), path: file, kind: "update", tool: "Write", content: second }],
+    });
+    assert.deepEqual(authors(store, file), ["author", "rewriter", "author", "rewriter"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("git worktree add is read from a command line, with the names it gives its directories", () => {
+  assert.deepEqual(parseWorktreeAdds("git worktree add ../app-fix -b fix/x", "/code/app"), [
+    { path: "/code/app-fix", from: "/code/app" },
+  ]);
+  assert.deepEqual(
+    parseWorktreeAdds("git -C /code/app worktree add -b fix/x /code/app-fix origin/main 2>&1 | tail -1", "/somewhere"),
+    [{ path: "/code/app-fix", from: "/code/app" }],
+  );
+  assert.deepEqual(
+    parseWorktreeAdds(
+      "set -e\nR=/code/app\nW=$R-fix\nB=fix/x\ngit -C $R worktree add -b $B $W origin/main || exit 1",
+      "/somewhere",
+    ),
+    [{ path: "/code/app-fix", from: "/code/app" }],
+  );
+  // A path that depends on something outside the command line is not guessed.
+  assert.deepEqual(parseWorktreeAdds('git -C "$REPO" worktree add "$WT"', "/code/app"), []);
+  assert.deepEqual(parseWorktreeAdds("git worktree list && git worktree remove ../app-fix", "/code/app"), []);
+});
+
+test("a removed sibling directory is a worktree when a session on record made it one", () => {
+  const content =
+    "import { open } from './shop';\nconst till = open(process.env.TILL);\ntill.count();\nexport default till;\n";
+  const dir = project("shop", "src/index.ts", content, { repo: true });
+  const file = join(dir, "src/index.ts");
+  const store = new Store(":memory:");
+  try {
+    // Two removed directories hold a file with this text. Only one of them was made from this repository.
+    record(store, "neighbour", { edits: [{ ts: minute(1), path: join(root, "shop-admin", "src/index.ts"), content }] });
+    assert.deepEqual(authors(store, file), [null, null, null, null]);
+    record(store, "tree", {
+      cmds: [
+        {
+          ts: minute(2),
+          cwd: "/elsewhere",
+          command: `git -C ${dir} worktree add -b fix/till ${join(root, "shop-fix-till")} origin/main`,
+        },
+      ],
+      edits: [{ ts: minute(3), path: join(root, "shop-fix-till", "src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, file), ["tree", "tree", "tree", "tree"]);
   } finally {
     store.close();
   }

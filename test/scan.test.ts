@@ -340,3 +340,76 @@ test("a command that names the file outranks the commands that only ran nearby",
     store.close();
   }
 });
+
+test("an edit that the transcript records only as a call and a plain result is rebuilt from the call", () => {
+  // A subagent's transcript has no patch. The model's side comes first in such a line, as in a real one.
+  const call = (ts: string, id: string, name: string, input: object): string =>
+    JSON.stringify({
+      message: { model: "claude-test-2", content: [{ type: "tool_use", id, name, input }] },
+      type: "assistant",
+      ...base(ts),
+    });
+  const said = (ts: string, id: string, content: string, extra: object = {}): string =>
+    JSON.stringify({
+      ...base(ts),
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...extra }] },
+    });
+  const file = join(dir, "agent-plain.jsonl");
+  const lines = [
+    prompt("2026-01-01T00:00:00Z", "the brief"),
+    call("2026-01-01T00:00:01Z", "w1", "Write", { file_path: "/w/a.ts", content: "one\ntwo\n" }),
+    said("2026-01-01T00:00:02Z", "w1", "File created successfully at: /w/a.ts"),
+    call("2026-01-01T00:00:03Z", "e1", "Edit", { file_path: "/w/a.ts", old_string: "two", new_string: "two\nthree" }),
+    said("2026-01-01T00:00:04Z", "e1", "The file /w/a.ts has been updated successfully."),
+    call("2026-01-01T00:00:05Z", "e2", "Edit", { file_path: "/w/a.ts", old_string: "nope", new_string: "never" }),
+    said("2026-01-01T00:00:06Z", "e2", "String to replace not found in file.", { is_error: true }),
+    call("2026-01-01T00:00:07Z", "w2", "Write", { file_path: "/w/a.ts", content: "one\nTWO\nthree\n" }),
+    said("2026-01-01T00:00:08Z", "w2", "The file /w/a.ts has been updated successfully."),
+    call("2026-01-01T00:00:09Z", "e3", "Edit", {
+      file_path: "/w/b.ts",
+      old_string: "x",
+      new_string: "y",
+      replace_all: true,
+    }),
+    said(
+      "2026-01-01T00:00:10Z",
+      "e3",
+      "The file /w/b.ts has been updated. All occurrences were successfully replaced.",
+    ),
+    // A call whose result carries a patch is read from the patch, once.
+    call("2026-01-01T00:00:11Z", "t2", "Edit", { file_path: "/work/app/old.ts", old_string: "a", new_string: "b" }),
+    edited("2026-01-01T00:00:12Z", "/work/app/old.ts"),
+    // This call has no result yet.
+    call("2026-01-01T00:00:13Z", "w3", "Write", { file_path: "/w/late.ts", content: "late\n" }),
+  ];
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  const r = scanClaude(file, 0, null, "general-purpose");
+  assert.deepEqual(
+    r.edits.map((e) => [e.path, e.kind, e.tool, e.added, e.removed, e.loose === true, e.sub, e.model]),
+    [
+      ["/w/a.ts", "create", "Write", 2, 0, false, "general-purpose", "claude-test-2"],
+      ["/w/a.ts", "update", "Edit", 1, 0, true, "general-purpose", "claude-test-2"],
+      ["/w/a.ts", "update", "Write", 3, 0, false, "general-purpose", "claude-test-2"],
+      ["/w/b.ts", "update", "Edit", 1, 1, true, "general-purpose", "claude-test-2"],
+      ["/work/app/old.ts", "update", "Edit", 2, 1, false, "general-purpose", "claude-test-2"],
+    ],
+  );
+  assert.deepEqual(r.edits[1]!.hunks, [{ oldStart: 1, newStart: 1, lines: [" two", "+three"] }]);
+  assert.equal(r.edits[2]!.content, "one\nTWO\nthree\n");
+  // One hunk for each place that a replace-all may have changed.
+  assert.equal(r.edits[3]!.hunks!.length, 20);
+  assert.equal(
+    r.edits.every((e) => e.promptSeq === 1),
+    true,
+  );
+
+  // The result of the last call arrives in a later run.
+  appendFileSync(file, `${said("2026-01-01T00:00:14Z", "w3", "File created successfully at: /w/late.ts")}\n`);
+  const later = scanClaude(file, r.offset, r.state, "general-purpose");
+  assert.deepEqual(
+    later.edits.map((e) => [e.path, e.kind]),
+    [["/w/late.ts", "create"]],
+  );
+  assert.equal(later.state.pending, undefined);
+});

@@ -6,7 +6,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mutatorKind } from "./suspects.ts";
 import type { Agent, EditKind, Hunk, ScanResult, ScanState } from "./types.ts";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 CREATE TABLE source(
@@ -105,6 +105,8 @@ export interface EditMeta {
 export interface EditRow extends EditMeta {
   hunks: Hunk[] | null;
   content: string | null;
+  /** The hunks come from the strings of an Edit call: no line numbers, and maybe parts of lines. */
+  loose: boolean;
 }
 
 export interface CmdRow {
@@ -138,15 +140,16 @@ const PROMPT_COLUMNS = "source_id AS sourceId, seq, session_id AS sessionId, ts,
 const EDIT_COLUMNS =
   "id, source_id AS sourceId, session_id AS sessionId, sub, ts, path, kind, tool, prompt_seq AS promptSeq, model, added, removed";
 
-function encode(hunks: Hunk[] | null, content: string | null): Uint8Array | null {
+function encode(hunks: Hunk[] | null, content: string | null, loose: boolean): Uint8Array | null {
   if (hunks === null && content === null) return null;
-  return deflateRawSync(Buffer.from(JSON.stringify(hunks !== null ? { h: hunks } : { c: content })), { level: 4 });
+  const value = hunks !== null ? (loose ? { h: hunks, l: 1 } : { h: hunks }) : { c: content };
+  return deflateRawSync(Buffer.from(JSON.stringify(value)), { level: 4 });
 }
 
-function decode(payload: Uint8Array | null): { hunks: Hunk[] | null; content: string | null } {
-  if (payload === null) return { hunks: null, content: null };
-  const o = JSON.parse(inflateRawSync(payload).toString("utf8")) as { h?: Hunk[]; c?: string };
-  return { hunks: o.h ?? null, content: o.c ?? null };
+function decode(payload: Uint8Array | null): { hunks: Hunk[] | null; content: string | null; loose: boolean } {
+  if (payload === null) return { hunks: null, content: null, loose: false };
+  const o = JSON.parse(inflateRawSync(payload).toString("utf8")) as { h?: Hunk[]; c?: string; l?: number };
+  return { hunks: o.h ?? null, content: o.c ?? null, loose: o.l === 1 };
 }
 
 type Row = Record<string, unknown>;
@@ -162,6 +165,8 @@ function setMode(path: string, mode: number): void {
 export class Store {
   readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
+  /** Goes up with every write, so that something worked out from the index knows when it is out of date. */
+  generation = 0;
 
   constructor(file: string) {
     // The index holds prompts and code. Its directory and the file are made private before SQLite opens the file,
@@ -232,6 +237,7 @@ export class Store {
     result: ScanResult,
     existing: SourceRow | undefined,
   ): void {
+    this.generation += 1;
     const state = JSON.stringify(result.state);
     let sourceId: number;
     if (existing) {
@@ -289,7 +295,7 @@ export class Store {
         e.added,
         e.removed,
         script ? 1 : 0,
-        encode(e.hunks, e.content),
+        encode(e.hunks, e.content, e.loose === true),
       );
       if (script) {
         const text = e.content ?? (e.hunks ?? []).map((h) => h.lines.join("\n")).join("\n");
@@ -412,6 +418,14 @@ export class Store {
     return this.q(
       `SELECT ${PROMPT_COLUMNS} FROM prompt WHERE session_id = ? AND sub IS NULL ORDER BY ts, seq LIMIT 1`,
     ).get(sessionId) as unknown as PromptRow | undefined;
+  }
+
+  /** Every command that made a git worktree. */
+  worktreeCommands(): Array<{ cwd: string; command: string }> {
+    return this.q("SELECT cwd, command FROM cmd WHERE command LIKE '%worktree add%'").all() as unknown as Array<{
+      cwd: string;
+      command: string;
+    }>;
   }
 
   /** The commands of one session that can write files, oldest first. */

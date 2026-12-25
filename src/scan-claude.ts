@@ -1,13 +1,22 @@
+import { makeHunks, splitLines } from "./patch.ts";
 import { readLines } from "./reader.ts";
 import { mutatorKind } from "./suspects.ts";
 import { MAX_COMMAND, MAX_WRITER_COMMAND, emptyState } from "./types.ts";
-import type { CmdRec, EditRec, Hunk, PromptRec, ScanResult, ScanState, SessionRec } from "./types.ts";
+import type { CmdRec, EditRec, Hunk, PendingCall, PromptRec, ScanResult, ScanState, SessionRec } from "./types.ts";
 
 const N_PATCH = Buffer.from('"structuredPatch"');
 const N_BASH = Buffer.from('"name":"Bash"');
 const N_USER = Buffer.from('"type":"user"');
 const N_RESULT = Buffer.from('"toolUseResult"');
 const N_TITLE = Buffer.from('-title"');
+const N_CALLS = ['"name":"Write"', '"name":"Edit"', '"name":"MultiEdit"'].map((s) => Buffer.from(s));
+const N_TOOL_RESULT = Buffer.from('"tool_result"');
+
+/** A replace-all edit is undone once for each place it changed. This many places are looked for. */
+const REPLACE_ALL_PLACES = 20;
+
+/** More calls than this without a result means that results are not coming. */
+const MAX_PENDING = 200;
 const N_MODEL = Buffer.from('"message":{"model":"');
 const N_TIME = Buffer.from('"timestamp":"');
 
@@ -75,6 +84,53 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
   const prompts: PromptRec[] = [];
   const edits: EditRec[] = [];
   const cmds: CmdRec[] = [];
+  // A subagent's transcript, and a session run without a terminal, record a Write or Edit as a call and a plain
+  // "updated successfully". The edit is then rebuilt from what the call asked for.
+  const pending = new Map<string, PendingCall>(state.pending ?? []);
+
+  const fromCall = (
+    call: PendingCall,
+    base: Omit<EditRec, "kind" | "tool" | "added" | "removed" | "hunks" | "content" | "path">,
+    said: string,
+  ): void => {
+    const input = call.input;
+    if (typeof input.file_path !== "string") return;
+    const path = input.file_path;
+    if (call.name === "Write") {
+      const content = typeof input.content === "string" ? input.content : "";
+      // "File created successfully" for a new file. Anything else replaced a file that was there.
+      const kind = /\bcreated\b/i.test(said) ? "create" : "update";
+      edits.push({ ...base, path, kind, tool: "Write", added: countLines(content), removed: 0, hunks: null, content });
+      return;
+    }
+    const changes = call.name === "MultiEdit" && Array.isArray(input.edits) ? (input.edits as unknown[]) : [input];
+    const hunks: Hunk[] = [];
+    let added = 0;
+    let removed = 0;
+    for (const change of changes) {
+      const c = change as { old_string?: unknown; new_string?: unknown; replace_all?: unknown };
+      if (typeof c.old_string !== "string" || typeof c.new_string !== "string") continue;
+      // A hunk that adds nothing has no line to find in the file, and no known place to put its lines back.
+      const made = makeHunks(splitLines(c.old_string), splitLines(c.new_string)).filter((h) =>
+        h.lines.some((l) => l[0] === "+"),
+      );
+      for (const h of made) {
+        for (const l of h.lines) {
+          if (l[0] === "+") added++;
+          else if (l[0] === "-") removed++;
+        }
+      }
+      for (let n = c.replace_all === true ? REPLACE_ALL_PLACES : 1; n > 0; n--) hunks.push(...made);
+    }
+    if (hunks.length === 0) return;
+    edits.push({ ...base, path, kind: "update", tool: call.name, added, removed, hunks, content: null, loose: true });
+  };
+
+  const awaited = (line: Buffer): boolean => {
+    if (pending.size === 0 || line.indexOf(N_TOOL_RESULT) === -1) return false;
+    for (const id of pending.keys()) if (line.indexOf(id) !== -1) return true;
+    return false;
+  };
 
   const touch = (o: Record<string, unknown>): SessionRec | null => {
     const id = o.sessionId;
@@ -129,7 +185,9 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
       line.indexOf(N_PATCH) !== -1 ||
       line.indexOf(N_BASH) !== -1 ||
       (line.indexOf(N_USER) !== -1 && line.indexOf(N_RESULT) === -1) ||
-      line.subarray(0, 48).indexOf(N_TITLE) !== -1;
+      line.subarray(0, 48).indexOf(N_TITLE) !== -1 ||
+      N_CALLS.some((needle) => line.indexOf(needle) !== -1) ||
+      awaited(line);
     if (!wanted) {
       noteAssistant(line);
       return;
@@ -166,7 +224,18 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
       // A record without a time cannot be placed. One such record must not stop the index.
       if (Number.isNaN(ts)) return;
       for (const block of message.content as Array<Record<string, unknown>>) {
-        if (block?.type !== "tool_use" || block.name !== "Bash") continue;
+        if (block?.type !== "tool_use") continue;
+        if (
+          (block.name === "Write" || block.name === "Edit" || block.name === "MultiEdit") &&
+          typeof block.id === "string" &&
+          block.input &&
+          typeof block.input === "object"
+        ) {
+          if (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value!);
+          pending.set(block.id, { name: block.name, input: block.input as Record<string, unknown> });
+          continue;
+        }
+        if (block.name !== "Bash") continue;
         const command = (block.input as { command?: unknown } | undefined)?.command;
         if (typeof command !== "string") continue;
         cmds.push({
@@ -187,6 +256,24 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
     const ts = Date.parse(String(o.timestamp));
     if (Number.isNaN(ts)) return;
     const result = o.toolUseResult;
+
+    const blocks = (o.message as { content?: unknown } | undefined)?.content;
+    if (pending.size > 0 && Array.isArray(blocks)) {
+      // A result that carries a patch is read below, with its line numbers. Only a plain result is rebuilt from the call.
+      const patched =
+        typeof result === "object" &&
+        result !== null &&
+        Array.isArray((result as { structuredPatch?: unknown }).structuredPatch);
+      for (const block of blocks as Array<Record<string, unknown>>) {
+        if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+        const call = pending.get(block.tool_use_id);
+        if (!call) continue;
+        pending.delete(block.tool_use_id);
+        if (patched || copied || block.is_error === true) continue;
+        const said = typeof block.content === "string" ? block.content : (messageText(block.content) ?? "");
+        fromCall(call, { sessionId: s.id, sub, ts, promptSeq: state.promptSeq, model: state.model }, said);
+      }
+    }
 
     if (result === undefined || result === null) {
       if (o.isMeta === true) return;
@@ -244,5 +331,8 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
   };
 
   const end = readLines(path, offset, onLine);
+  // A call may still be waiting for its result when the scan stops. A very large one is not worth carrying over.
+  const waiting = [...pending];
+  state.pending = waiting.length > 0 && JSON.stringify(waiting).length < 200_000 ? waiting : undefined;
   return { offset: end, state, sessions: [...sessions.values()], prompts, edits, cmds };
 }

@@ -24,6 +24,17 @@ export interface EditRec {
   removed: number;
   hunks: Hunk[] | null;
   content: string | null;
+  /**
+   * The hunks were built from the strings of an Edit call, because the transcript has no patch for it.
+   * Their line numbers mean nothing, and their first and last lines may be parts of lines.
+   */
+  loose?: boolean;
+}
+
+/** A Write or Edit call that has not had its result yet. */
+export interface PendingCall {
+  name: string;
+  input: Record<string, unknown>;
 }
 
 export interface PromptRec {
@@ -67,6 +78,8 @@ export interface ScanState {
   model: string | null;
   sessionId: string | null;
   cwd: string | null;
+  /** Calls whose result had not been written when the scan stopped. */
+  pending?: Array<[string, PendingCall]>;
 }
 
 export interface ScanResult {

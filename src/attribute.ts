@@ -5,8 +5,10 @@ import type { CommitInfo, Repo } from "./git.ts";
 import { splitLines } from "./patch.ts";
 import { norm, replay } from "./replay.ts";
 import type { Evidence, ReplayEvent } from "./replay.ts";
+import type { Hunk } from "./types.ts";
 import type { CmdRow, EditMeta, EditRow, Store } from "./store.ts";
 import { mutatorKinds, redirectTargets } from "./suspects.ts";
+import { recordedWorktrees } from "./worktrees.ts";
 
 export interface LineBlame {
   n: number;
@@ -98,12 +100,13 @@ const worktreeHomes = (name: string): string[] => [
 /**
  * Whether `otherTop` is, or was, another checkout of `repo`.
  * A checkout that still exists must share the repository's `.git` directory.
- * A removed one cannot be asked, so it is accepted only where a worktree is put on purpose:
- * under a `worktrees` directory inside the repository, or in a directory named `<repository>-worktrees`.
+ * A removed one cannot be asked. It is accepted when a session on record made it with `git worktree add` from this
+ * repository, or where a worktree is put on purpose: under a `worktrees` directory inside the repository,
+ * or in a directory named `<repository>-worktrees`.
  * A directory that merely starts with the repository's name, as `api-docs` does for `api`, is another project.
  */
-function sameRepository(repo: Repo, otherTop: string): boolean {
-  const key = `${repo.commonDir}\0${otherTop}`;
+function sameRepository(store: Store, repo: Repo, otherTop: string): boolean {
+  const key = `${store.generation}\0${repo.commonDir}\0${otherTop}`;
   const cached = sameRepoCache.get(key);
   if (cached !== undefined) return cached;
   let ok: boolean;
@@ -114,7 +117,11 @@ function sameRepository(repo: Repo, otherTop: string): boolean {
     const inside = [main, repo.top].some(
       (top) => otherTop.startsWith(`${top}/`) && /(^|\/)\.?worktrees\//.test(`${otherTop.slice(top.length + 1)}/`),
     );
-    ok = inside || worktreeHomes(repoName(repo)).includes(basename(dirname(otherTop)));
+    const tops = [...pathAliases(main), ...pathAliases(repo.top)];
+    const made = pathAliases(otherTop)
+      .flatMap((p) => recordedWorktrees(store).get(p) ?? [])
+      .some((from) => tops.some((top) => from === top || from.startsWith(`${top}/`)));
+    ok = made || inside || worktreeHomes(repoName(repo)).includes(basename(dirname(otherTop)));
   }
   sameRepoCache.set(key, ok);
   return ok;
@@ -128,8 +135,41 @@ export function siblingEdits(store: Store, repo: Repo, path: string, self: Reado
   return store
     .metasByBase(basename(path), path)
     .filter(
-      (e) => !self.has(e.path) && e.path.endsWith(suffix) && sameRepository(repo, e.path.slice(0, -suffix.length)),
+      (e) =>
+        !self.has(e.path) && e.path.endsWith(suffix) && sameRepository(store, repo, e.path.slice(0, -suffix.length)),
     );
+}
+
+/**
+ * Makes whole lines of the hunks that were built from the strings of an Edit call.
+ * Such a string may start or end in the middle of a line, so its first and its last added line may be parts of lines.
+ * Where exactly one line of the file holds such a part, the part is replaced by that line.
+ */
+export function tighten(hunks: readonly Hunk[], texts: readonly string[]): Hunk[] {
+  const whole = new Set(texts);
+  const done = new Map<Hunk, Hunk>();
+  return hunks.map((hunk) => {
+    const known = done.get(hunk);
+    if (known) return known;
+    const lines = hunk.lines.slice();
+    const plus = lines.flatMap((l, i) => (l[0] === "+" ? [i] : []));
+    const first = plus[0];
+    const last = plus.at(-1);
+    for (const at of new Set([first, last])) {
+      if (at === undefined) continue;
+      const part = lines[at]!.slice(1);
+      if (whole.has(part) || part.trim().length < 3) continue;
+      // A string of one line may sit anywhere in its line. Of several lines, the first runs to the end of its line
+      // and the last starts at the beginning of its line.
+      const holds = (line: string): boolean =>
+        first === last ? line.includes(part) : at === first ? line.endsWith(part) : line.startsWith(part);
+      const found = [...whole].filter(holds);
+      if (found.length === 1) lines[at] = `+${found[0]}`;
+    }
+    const tight = { ...hunk, lines };
+    done.set(hunk, tight);
+    return tight;
+  });
 }
 
 /** A resumed session can repeat its parent's records under a second transcript. Keep the first. */
@@ -180,10 +220,10 @@ function namesDirectory(text: string, dir: string): boolean {
 }
 
 /** Whether `cwd` is inside this checkout, or inside another checkout of the same repository. */
-function inCheckout(repo: Repo, cwd: string): boolean {
+function inCheckout(store: Store, repo: Repo, cwd: string): boolean {
   if (pathAliases(repo.top).some((top) => cwd === top || cwd.startsWith(`${top}/`))) return true;
   for (let dir = cwd; dir.length > 1; dir = dirname(dir)) {
-    if (sameRepository(repo, dir)) return true;
+    if (sameRepository(store, repo, dir)) return true;
   }
   return false;
 }
@@ -194,11 +234,17 @@ function inCheckout(repo: Repo, cwd: string): boolean {
  * The text must name the file by its full path or name the checkout's directory,
  * or the command must have run inside a checkout of this repository.
  */
-function concerns(repo: Repo | null, paths: readonly string[], text: string, cwd: string | null): boolean {
+function concerns(
+  store: Store,
+  repo: Repo | null,
+  paths: readonly string[],
+  text: string,
+  cwd: string | null,
+): boolean {
   if (paths.some((p) => text.includes(p))) return true;
   if (!repo) return cwd !== null && cwd !== "" && paths.some((p) => dirname(p) === cwd || p.startsWith(`${cwd}/`));
   if (pathAliases(repo.top).some((top) => namesDirectory(text, top))) return true;
-  return cwd !== null && cwd !== "" && inCheckout(repo, cwd);
+  return cwd !== null && cwd !== "" && inCheckout(store, repo, cwd);
 }
 
 /**
@@ -297,7 +343,7 @@ function creditScripted(
     );
     const text = [cmd.command, ...store.withPayloads(ran).map(hunkText)].join("\n");
     if (mutatorKinds(cmd.command).some((kind) => writesInto(kind, cmd.command, text, name, ran.length > 0))) {
-      if (!concerns(repo, paths, text, cmd.cwd)) continue;
+      if (!concerns(store, repo, paths, text, cmd.cwd)) continue;
       for (const e of ran) used.add(e.id);
       sources.push({ meta: standIn(cmd, "Bash"), text });
       continue;
@@ -308,7 +354,7 @@ function creditScripted(
       const scriptName = basename(target);
       if (scriptName === name) continue;
       const runner = runnerOf(scriptName, cmd.sessionId, cmd.ts, text, cmd.id);
-      if (!runner || !concerns(repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
+      if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
       sources.push({ meta: standIn(runner, "script"), text });
       break;
     }
@@ -320,7 +366,7 @@ function creditScripted(
     if (used.has(e.id) || self.has(e.path)) continue;
     const text = hunkText(e);
     const runner = runnerOf(basename(e.path), e.sessionId, e.ts, text);
-    if (!runner || !concerns(repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
+    if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
     sources.push({ meta: standIn(runner, "script"), text });
   }
   sources.sort((a, b) => b.meta.ts - a.meta.ts);
@@ -408,11 +454,23 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
   const byId = new Map<number, EditMeta>();
   const foreignIds = new Set<number>();
   const events: ReplayEvent[] = [];
+  // A Write over an existing file, recorded without a patch: the whole new text is known, and what changed is not.
+  const rewrites: ReplayEvent[] = [];
   for (let i = history.length - 1; i >= 0; i--) {
-    const { hunks, content: wrote, foreign, ...meta } = history[i]!;
+    const { hunks, content: wrote, foreign, loose, ...meta } = history[i]!;
     byId.set(meta.id, meta);
     if (foreign) foreignIds.add(meta.id);
-    events.push({ id: meta.id, kind: meta.kind, hunks, content: wrote, foreign });
+    if (meta.kind === "update" && hunks === null && wrote !== null) {
+      rewrites.push({ id: meta.id, kind: "create", hunks: null, content: wrote, foreign });
+      continue;
+    }
+    events.push({
+      id: meta.id,
+      kind: meta.kind,
+      hunks: loose && hunks ? tighten(hunks, texts) : hunks,
+      content: wrote,
+      foreign,
+    });
   }
   // The edits of this path are the direct evidence. An edit of another checkout explains only what they leave open,
   // so a newer edit over there never takes a line from the edit that wrote it here.
@@ -426,6 +484,13 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
       const other = withOthers[i];
       if (credit[i] === null && other && foreignIds.has(other.edit)) credit[i] = other;
     }
+  }
+  // A rewrite is given only the lines that no edit with a patch explains, newest rewrite first.
+  // Its text also holds every line that was there before it, and those belong to whoever wrote them.
+  for (const rewrite of rewrites) {
+    if (!credit.includes(null)) break;
+    const fromRewrite = replay(texts, [rewrite]);
+    for (let i = 0; i < credit.length; i++) if (credit[i] === null) credit[i] = fromRewrite[i] ?? null;
   }
 
   const gitBlame = repo && !options.noGit && content !== null ? blame(repo, rel, options.rev) : null;
@@ -458,7 +523,7 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
     binary,
     lines,
     commits: gitBlame?.commits ?? new Map<string, CommitInfo>(),
-    history: history.map(({ hunks: _h, content: _c, ...meta }) => meta),
+    history: history.map(({ hunks: _h, content: _c, loose: _l, ...meta }) => meta),
     scripted,
   };
 }
