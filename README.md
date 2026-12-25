@@ -1,0 +1,306 @@
+# jaguk
+
+`git blame` stops at the commit.
+`jaguk` goes on to the agent session and the prompt.
+
+`jaguk` (자국) is the Korean word for the mark that a hand leaves.
+The tool reads the transcripts that Claude Code and Codex keep on your machine, and it answers one question about any line of any file: which session wrote this, and what had it been asked to do?
+
+```log
+  src/timer.ts  36 lines · tea-timer (main)
+
+  A █████████                  14 lines  39%  claude opus-5-6 · a11ce000 · Dec 25 21:00 → 22:59
+      3 written through a script or shell command
+   11 ↳ “Add a pause button. Pausing must not lose the remaining time.”
+    3 ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
+  B ██                          3 lines   8%  claude fable-5-2 · c4a12000 · Dec 25 22:13
+      3 written in another checkout
+      ↳ “Play a chime when the tea is ready. Work in a worktree so the pause work is not disturbed.”
+  ? █                            1 line   3%  an unknown hand: not committed, and nothing on record wrote it
+  · ████████████               18 lines  50%  git history only: committed, with no session on record
+
+   1 B↗ 6508435 │ import { chime } from "./chime.ts";
+   2 B↗ 6508435 │
+   3 ·  f23b44d │ export interface TimerOptions {
+   4 ·  f23b44d │   minutes: number;
+   5 A$         ┃   /** Overrides minutes when given. */
+   6 A$         ┃   seconds?: number;
+   7 ·  f23b44d │   onTick: (remaining: number) => void;
+   8 ·  f23b44d │   onDone: () => void;
+   9 ·  f23b44d │ }
+  10 ·  f23b44d │
+  11 ?          ┃ const DEFAULT_MINUTES = 4;
+  12 ·  f23b44d │
+  13 ·  f23b44d │ export function startTimer(options: Partial<TimerOptions> = {}) {
+  14 ·  f23b44d │   const minutes = options.minutes ?? DEFAULT_MINUTES;
+  15 A$         ┃   let remaining = options.seconds ?? minutes * 60;
+  16 A  002b146 │   let paused = false;
+  17 ·  f23b44d │   const handle = setInterval(() => {
+  18 A  002b146 │     if (paused) return;
+```
+
+The picture shows an invented project, built by `jaguk demo`.
+
+## Why
+
+Several agent sessions work in one repository, in worktrees, at the same time.
+A file changes, and the harness says only that it was "modified by the user or by a linter".
+`git blame` names a commit, and a commit made by a formatter names nobody.
+
+The answer is already on the disk.
+Every Edit, every Write, every applied patch and every shell command is in a transcript, next to the prompt that led to it.
+`jaguk` indexes those transcripts and joins them to the lines of your files.
+
+## Run it
+
+Node.js 24 or later runs the TypeScript sources directly.
+There is nothing to build and there are no runtime dependencies.
+
+```bash
+git clone <this repository> jaguk
+ln -s "$PWD/jaguk/bin/jaguk" ~/.local/bin/jaguk
+
+cd any/repository
+jaguk
+```
+
+The first run reads every transcript, which takes a few seconds for each gigabyte.
+Every later run reads only what the transcripts gained.
+
+To try the commands without reading a real transcript, build the invented project.
+It prints the environment variables that point `jaguk` at invented transcripts and at an index of its own.
+
+```bash
+jaguk demo
+```
+
+## Commands
+
+| Command                  | Answers                                                              |
+| ------------------------ | -------------------------------------------------------------------- |
+| `jaguk [status] [dir]`   | Who wrote the changes that are not committed yet?                    |
+| `jaguk blame <file>`     | Who wrote each line: session, prompt, commit?                        |
+| `jaguk who <file>`       | Which edits has this file had, and how much of each is left?         |
+| `jaguk log [rev]`        | Which sessions did each commit come from?                            |
+| `jaguk why [rev]`        | The same for one commit, file by file, with the prompts.             |
+| `jaguk live`             | Which sessions are running now, and where do they collide?           |
+| `jaguk session <id>`     | What was one session asked, and what did it change?                  |
+| `jaguk index`            | Update the index and print what it holds.                            |
+| `jaguk demo [dir]`       | Build an invented project to try the commands on.                    |
+
+`jaguk <file>` is `jaguk blame <file>`, and `jaguk <dir>` is `jaguk status <dir>`.
+
+| Option            | Meaning                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| `-L <from>,<to>`  | `blame`: only these lines. `-L 10,+5` is five lines from line 10.   |
+| `-n <count>`      | `log`: number of commits. The default is 12.                        |
+| `--hours <n>`     | `live`: how far back to look for edits. The default is 6.           |
+| `--watch`         | `live`: draw again every two seconds.                               |
+| `--rebuild`       | `index`: delete the index and read every transcript again.          |
+| `--json`          | Machine-readable output. Every command except `demo` has it.        |
+| `--no-index`      | Answer from the index as it is, without reading new transcript text. |
+| `--no-color`      | Plain text. `NO_COLOR` and a pipe have the same effect.             |
+
+### status
+
+```log
+  tea-timer (main)  5 changed files · +24 −3 · 24 uncommitted lines
+
+  A █████████████              13 lines  54%  codex gpt-6.3-astra · b0b00000 · Dec 25 21:39  ● live
+      4 reformatted since
+      ↳ “Show the remaining time as mm:ss, and say "ready" at zero.”
+  B ████████                    8 lines  33%  claude opus-5-6 · a11ce000 · Dec 25 22:59 → 23:03  ● live
+      3 written through a script or shell command
+      ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
+  ? ███                         3 lines  13%  an unknown hand: nothing on record wrote these lines
+
+   M README.md              +2         ████████████  ? 2
+   M src/format.ts          +6     −1  ████████████  A 6
+   M src/pause.ts           +1         ████████████  B 1
+   M src/timer.ts           +4     −2  ████████████  B 3 · ? 1
+  ?? src/format.test.ts    +11         ████████████  A 7 · B 4
+
+  ? unknown hand  uncommitted lines that no Edit, Write or script on record wrote
+    README.md:4-5
+      last written Dec 26 00:18:38, and no Edit or Write ran then
+      no session ran a command near that time: a person, an editor or a hook
+    src/timer.ts:11
+      last written Dec 25 23:28:40, and no Edit or Write ran then
+      23:28:38  B  sed -i '' 's/DEFAULT_MINUTES = 3/DEFAULT_MINUTES = 4/' src/timer.… ← in-place edit
+```
+
+A line that nothing on record wrote is the interesting one.
+`jaguk` reads the time of the file's last write and lists the commands that sessions were running then.
+A command that names the file is listed alone.
+When no session ran anything near that time, the line came from a person, an editor or a hook.
+
+### log and why
+
+```log
+  tea-timer (main)  3 commits · whose lines each one added
+
+  6508435 Dec 25 22:33  ████████████    +15  B 100%           feat: chime when the tea is ready
+  002b146 Dec 25 21:10  ████████████    +26  A 100%           feat: pause and resume the timer
+  f23b44d Nov 25 20:58  ████████████    +27  no session       feat: count down one cup of tea
+
+  A █████████                  26 lines  38%  claude opus-5-6 · a11ce000 · Dec 25 21:00 → 21:02  ● live
+      ↳ “Add a pause button. Pausing must not lose the remaining time.”
+  B █████                      15 lines  22%  claude fable-5-2 · c4a12000 · Dec 25 22:11 → 22:13
+      15 written in another checkout
+      ↳ “Play a chime when the tea is ready. Work in a worktree so the pause work is not disturbed.”
+  · ██████████                 27 lines  40%  no session on record: typed by hand, written by a tool, or older than the index
+```
+
+`jaguk why <rev>` shows one commit with a row for each file.
+Lock files and generated files are counted, and their lines are not examined.
+
+### who
+
+```log
+  src/timer.ts  3 recorded edits by 2 sessions · tea-timer (main)
+
+  Dec 25 21:00  A  Edit          +11    −1  11 alive    “Add a pause button. Pausing must not lose the rem…”
+  Dec 25 22:13  B↗ Edit           +3    −0  3 alive     “Play a chime when the tea is ready. Work in a wor…”
+  Dec 25 22:59  A$ Bash                     3 alive     “Let the caller pass seconds too, and mark the but…”
+```
+
+"Alive" is the number of lines that an edit wrote and that are still in the file.
+
+### live
+
+```log
+  jaguk live  2 sessions running · 00:58:39  ⚠ 2 collisions
+
+  ● A  tea-timer (main)                             codex gpt-6.3-astra · b0b00000 · busy · 1s ago
+       “Show the remaining time as mm:ss, and say "ready" at zero.”
+       2 files +10 −1 in 6h: src/format.test.ts, src/format.ts
+  ● B  tea-timer (main)                             claude opus-5-6 · a11ce000 · busy · 1s ago
+       Pause button
+       “Let the caller pass seconds too, and mark the button as pressed while paused.”
+       3 files +31 −1 in 6h: src/format.test.ts, src/pause.ts, src/timer.ts
+
+  ⚠ A and B share one working tree: tea-timer (main)
+  ⚠ tea-timer/src/format.test.ts
+      B 23:03  ·  A 21:40  not committed
+```
+
+Two things count as a collision.
+Two running sessions share one working tree, so each sees the other's half-finished files.
+Or two sessions edited the same file inside the window, one of them is still running, and the file is not committed.
+
+Claude Code registers each running process under `sessions/` in its config directory.
+Codex keeps no such list, so a Codex session counts as running when its rollout was written in the last three minutes.
+
+### session
+
+```log
+  claude opus-5-6 · a11ce000-0000-4000-8000-00000000a001
+  ~/code/tea-timer (main)
+  Dec 25 20:58 → Dec 25 23:28 · 4 edits in 3 files · +31 −1
+
+  Dec 25 20:58  “Add a pause button. Pausing must not lose the remaining time.”
+                new src/pause.ts                                           +15    −0
+                mod src/timer.ts                                           +11    −1
+  Dec 25 22:58  “Let the caller pass seconds too, and mark the button as pressed while paused.”
+                mod src/format.test.ts                                      +4    −0
+                mod src/pause.ts                                            +1    −0
+```
+
+The start of a session id is enough, as long as it matches one session.
+
+## How a line gets its author
+
+`jaguk` walks a file backwards through its recorded edits, newest first, the way `git blame` walks commits.
+It keeps a model of the file and undoes one edit at a time.
+The lines that the edit added leave the model, and they take the edit as their author.
+The lines that the edit removed come back, so that the edit before it finds the file as it left it.
+A line that is still in the model at the end was written by something that no transcript recorded.
+
+The link between a line and a session has one of five strengths.
+
+| Mark | Evidence    | Meaning                                                                                              |
+| ---- | ----------- | ---------------------------------------------------------------------------------------------------- |
+|      | `exact`     | An Edit, a Write or an applied patch wrote this text at this line.                                   |
+|      | `shifted`   | The same, and other changes have moved the line since.                                               |
+| `≈`  | `restyled`  | The edit wrote this line, and only its form changed since: spacing, quotes, a trailing comma, a re-wrap. |
+| `↗`  | `elsewhere` | The edit wrote this text into another checkout of the same file, such as a worktree.                 |
+| `$`  | `scripted`  | No edit wrote the line, but its text is in a shell command or a script that the session ran.         |
+
+`restyled` is why a commit named "format the sources" does not hide who wrote the code.
+When a formatter splits one long line into five, no line is left as it was written.
+`jaguk` compares the text between the two neighbours that still match, with the formatter's choices taken out.
+
+`elsewhere` follows work through a worktree.
+An edit made at `repo-worktrees/feature/src/a.ts` is the same file as `repo/src/a.ts` when both checkouts share one `.git` directory.
+A worktree that has been removed cannot be asked, so it is accepted when it was inside the repository or in a directory named after it.
+
+`scripted` covers a session that edits through the shell: a here-document, `python3 -c`, or a patch script that it wrote to a scratch directory and then ran.
+The claim is weaker than an edit record, so four conditions apply.
+The command or the script must name the file.
+It must concern this checkout: it names the checkout's path, or it ran inside it.
+It must have run when the line could have been written: after the file's last commit for an uncommitted line, before the commit for a committed one.
+And it must contain the line's text.
+
+The JSON output carries the evidence for every line, so a caller can decide how much to trust.
+
+## For agents
+
+Every command prints JSON with `--json`.
+An agent that finds a file changed under it can ask before it guesses.
+
+```bash
+jaguk status --json | jq '.files[] | {path, sessions, unknown, suspects}'
+jaguk blame src/timer.ts -L 11,11 --json | jq '.lines[0] | {session, evidence, commit}'
+jaguk live --json | jq '{sharedWorkingTrees, contestedFiles}'
+```
+
+A rule for an agent's instruction file:
+
+```markdown
+Before you say who changed a file, run `jaguk status --json` in the repository.
+A line under `sessions` was written by that session, and `evidence` says how sure the link is.
+A line under `unknown` has no author on record: say so, and quote `suspects` if there are any.
+Before you start work in a repository, run `jaguk live --json` and read `sharedWorkingTrees` and `contestedFiles`.
+```
+
+## What it reads and what it writes
+
+| Reads                    | From                                                    |
+| ------------------------ | ------------------------------------------------------- |
+| Claude Code transcripts  | `$JAGUK_CLAUDE_DIR`, `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex rollouts           | `$JAGUK_CODEX_DIR`, `$CODEX_HOME` or `~/.codex`          |
+| The repository           | `git status`, `git blame`, `git show`, `git log`         |
+
+It writes one file: the index, in `$JAGUK_CACHE_DIR` or `~/.cache/jaguk`.
+The index holds prompts, commands and the text of edits, so it is as private as the transcripts.
+The file and its directory are readable by their owner only.
+Nothing is sent anywhere: the program opens no network connection.
+Git is only read.
+
+The index keeps a record after its transcript is deleted.
+Claude Code removes old transcripts, so the index can answer for longer than the transcripts can.
+Delete the index to forget: `jaguk index --rebuild` reads again whatever transcripts remain.
+
+## Limits
+
+- A session can only be named for what its transcript holds. A file changed by a formatter, a code generator, `git checkout` or a person has no edit record. `jaguk` reports such lines as unknown and lists the commands that could explain them. It does not guess.
+- Codex is read through the `FileChange` records that Codex CLI writes for each applied patch. A rollout in an older format yields prompts and commands, and no edits.
+- A shell command is recorded when it starts. The list of suspects is the list of commands that started shortly before a file's last write, not proof of which one wrote it.
+- A session on another machine left no transcript here. Its lines show as git history only.
+- `live` sees the files that sessions edited with Edit, Write or a patch. A file changed only through the shell does not appear in a session's recent files.
+- A line shorter than a few characters, such as `}`, is credited by its position among its neighbours. After heavy rewriting by hand, such a line can stay unknown.
+
+## Development
+
+```bash
+node --disable-warning=ExperimentalWarning --test "test/**/*.test.ts"
+node_modules/.bin/tsc --noEmit
+node_modules/.bin/prettier --check "src/**/*.ts" "test/**/*.ts"
+```
+
+The tests use invented transcripts only.
+`test/e2e.test.ts` builds the invented project and asks the command line for JSON, as a script would.
+
+## License
+
+MIT

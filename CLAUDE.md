@@ -1,0 +1,41 @@
+# CLAUDE.md
+
+`jaguk` links each line of a file to the agent session and the prompt that wrote it.
+`README.md` describes every command, the five kinds of evidence, and the limits.
+
+## Commands
+
+```bash
+node --disable-warning=ExperimentalWarning --test "test/**/*.test.ts"
+node_modules/.bin/tsc --noEmit
+node_modules/.bin/prettier --check "src/**/*.ts" "test/**/*.ts"
+bin/jaguk demo
+```
+
+The last command builds an invented project and prints how to point `jaguk` at it.
+Use it to look at the output without reading a real transcript.
+
+## Where things are
+
+| File                 | Holds                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------- |
+| `src/scan-*.ts`      | One scanner for each transcript format. A scanner resumes from a byte offset.           |
+| `src/store.ts`       | The SQLite schema and every query. `SCHEMA_VERSION` rebuilds the index when it changes. |
+| `src/indexer.ts`     | The incremental update, and the lock that keeps two processes from storing a range twice. |
+| `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                 |
+| `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.         |
+| `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.           |
+| `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                    |
+| `src/demo.ts`        | The invented project. The end-to-end test builds it.                                    |
+
+## Rules of this repository
+
+- There is no runtime dependency. Node 24 runs the `.ts` files through type stripping, so use only syntax that can be erased: no enums, no parameter properties, no namespaces. Import with the `.ts` extension.
+- A wrong author is worse than no author. A change that makes more lines attributable needs a test for a line that must stay unknown.
+- The index holds private prompts and code. It lives in the cache directory, never in the repository. Do not copy a prompt, a path or a command from a real index into a test, a commit, an issue or a document.
+- Tests use invented transcripts only. A check on real data belongs in a scratch directory, not in `test/`.
+- Text from a transcript, a file or a commit is not safe to print. Print through `print`, `page` or `printJson` in `src/term.ts`, and pass outside text through `safe`, `truncate` or `oneLine`.
+- Git only reads. Every call goes through `git()` in `src/git.ts`. Do not add a git call that writes. `src/demo.ts` is the one exception: it builds its own repository.
+- A change to what a scanner extracts, or to a table, needs a higher `SCHEMA_VERSION` in `src/store.ts`.
+- A new command needs a JSON output and a case in `test/e2e.test.ts`. A new part of the story belongs in `src/demo.ts`, so that the README and the test show the same thing.
+- After a change to the replay or to scripted evidence, break the code on purpose in a copy and check that a test fails.
