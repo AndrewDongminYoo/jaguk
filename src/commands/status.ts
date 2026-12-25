@@ -181,6 +181,7 @@ export async function statusCommand(ctx: Context, args: { dir: string; json: boo
           session: s.sessionId,
           at: new Date(s.ts).toISOString(),
           kind: s.kind,
+          kinds: s.kinds,
           command: s.command,
         })),
       })),
@@ -269,8 +270,8 @@ export async function statusCommand(ctx: Context, args: { dir: string; json: boo
       }
       for (const s of r.suspects) {
         const a = authors.get(s.sessionId);
-        const who = a ? bold(fg(a.colour, a.label)) : dim(s.sessionId.slice(0, 8));
-        const kind = s.kind ? dim(` ← ${s.kind}`) : "";
+        const who = a ? bold(fg(a.colour, a.label)) : dim(safe(s.sessionId.slice(0, 8)));
+        const kind = s.kinds.length > 0 ? dim(` ← ${s.kinds.join(", ")}`) : "";
         out.push(
           `      ${dim(clock(s.ts))}  ${who}  ${truncate(excerpt(s.command, r.path.slice(r.path.lastIndexOf("/") + 1)), cols - 44)}${kind}`,
         );

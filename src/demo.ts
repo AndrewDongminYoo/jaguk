@@ -6,8 +6,8 @@ import type { Hunk } from "./types.ts";
 
 /**
  * An invented project with an invented history, for trying the commands and for the tests.
- * Three sessions work on a small tea timer. One works in a worktree, one edits through a shell script,
- * a formatter re-wraps a line, and two lines are changed by nobody on record.
+ * Three sessions work on a small tea timer. One works in a worktree, one edits through a shell script and hands a
+ * test to a subagent, a formatter re-wraps a line, and two lines are changed by nobody on record.
  * Nothing here is read from the real transcripts.
  */
 export interface Demo {
@@ -173,11 +173,12 @@ class ClaudeLog {
   private readonly cwd: string;
   private readonly model: string;
 
-  constructor(id: string, cwd: string, model: string, title: string) {
+  /** A subagent's transcript has no title: it belongs to the session that started it. */
+  constructor(id: string, cwd: string, model: string, title: string | null) {
     this.id = id;
     this.cwd = cwd;
     this.model = model;
-    this.lines.push(JSON.stringify({ type: "custom-title", customTitle: title, sessionId: id }));
+    if (title !== null) this.lines.push(JSON.stringify({ type: "custom-title", customTitle: title, sessionId: id }));
   }
 
   private base(ts: number): object {
@@ -248,6 +249,42 @@ class ClaudeLog {
       originalFile: null,
       userModified: false,
     });
+  }
+
+  /**
+   * An Edit as a subagent's transcript records it: the call, then a result that only says that it worked.
+   * There is no patch and no line number.
+   */
+  plainEdit(ts: number, path: string, oldString: string, newString: string): void {
+    const id = `toolu_${++this.n}`;
+    this.lines.push(
+      JSON.stringify({
+        message: {
+          model: this.model,
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id,
+              name: "Edit",
+              input: { file_path: path, old_string: oldString, new_string: newString },
+            },
+          ],
+        },
+        type: "assistant",
+        ...this.base(ts - 1000),
+      }),
+      JSON.stringify({
+        ...this.base(ts),
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: id, content: `The file ${path} has been updated successfully.` },
+          ],
+        },
+      }),
+    );
   }
 
   save(file: string): void {
@@ -441,7 +478,14 @@ export function buildDemo(root: string, now = Date.now()): Demo {
     ].join("\n"),
   );
   pause.edit(at(123), file("src/pause.ts"), PAUSE_1, PAUSE_2);
-  pause.edit(at(125), file("src/format.test.ts"), TEST_1, TEST_2);
+  // It hands the test to a subagent. A subagent's transcript holds the call and a plain result, with no patch.
+  const tester = new ClaudeLog(SESSION.pause, repo, "claude-haiku-5-5", null);
+  tester.prompt(at(124), "Add a test to src/format.test.ts for zero seconds. Change nothing else.");
+  const last = '  assert.equal(formatRemaining(245), "4:05");\n});\n';
+  tester.plainEdit(at(125), file("src/format.test.ts"), last, last + TEST_2.slice(TEST_1.length));
+  const agents = join(claude, "projects", "-demo-tea-timer", SESSION.pause, "subagents");
+  tester.save(join(agents, "agent-a7e57.jsonl"));
+  writeFileSync(join(agents, "agent-a7e57.meta.json"), JSON.stringify({ agentType: "test-writer" }));
   pause.bash(at(131), "npx prettier --write src/");
   pause.bash(at(150), "sed -i '' 's/DEFAULT_MINUTES = 3/DEFAULT_MINUTES = 4/' src/timer.ts && npm test");
   put("src/pause.ts", PAUSE_2, at(123));

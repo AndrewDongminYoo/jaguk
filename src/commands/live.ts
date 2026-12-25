@@ -172,7 +172,7 @@ function render(snap: Snapshot, hours: number): string {
   const byId = new Map(snap.rows.map((r) => [r.session.sessionId, r]));
   const tag = (sessionId: string): string => {
     const r = byId.get(sessionId);
-    return r ? bold(fg(r.colour, r.label)) : dim(sessionId.slice(0, 8));
+    return r ? bold(fg(r.colour, r.label)) : dim(safe(sessionId.slice(0, 8)));
   };
 
   for (const r of snap.rows) {
@@ -180,7 +180,7 @@ function render(snap: Snapshot, hours: number): string {
     const what = safe(`${r.session.agent}${r.model ? ` ${r.model}` : ""}`);
     out.push(
       `  ${glyph} ${bold(fg(r.colour, r.label))}  ${padEnd(bold(truncate(place(r, home), 44)), 44)} ` +
-        `${dim(`${what} · ${r.session.sessionId.slice(0, 8)} · ${safe(r.session.status)} · ${ago(r.active, snap.now)}`)}`,
+        `${dim(`${what} · ${safe(r.session.sessionId.slice(0, 8))} · ${safe(r.session.status)} · ${ago(r.active, snap.now)}`)}`,
     );
     if (r.session.name && r.session.name !== r.prompt) out.push(`       ${truncate(r.session.name, cols - 10)}`);
     if (r.prompt) out.push(`       ${fg(r.colour, quote(r.prompt, cols - 10))}`);

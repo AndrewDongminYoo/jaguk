@@ -66,6 +66,12 @@ test("status says which session wrote each uncommitted line, and which lines nob
 
   const pause = s.sessions.find((x: { session: string }) => x.session === demo.sessions.pause);
   assert.equal(pause.evidence.scripted, 3);
+  // The four lines of the test came from a subagent. They link to what the person asked, not to the brief.
+  assert.equal(pause.lines, 8);
+  assert.deepEqual(
+    pause.prompts.map((p: { text: string; lines: number }) => [p.text.slice(0, 14), p.lines]),
+    [["Let the caller", 8]],
+  );
   assert.equal(pause.live, true);
   assert.match(pause.prompts[0].text, /^Let the caller pass seconds too/);
 });
@@ -154,8 +160,14 @@ test("session lists what one session was asked and what it changed", () => {
     s.turns.map((t: { prompt: string; files: unknown[] }) => [t.prompt.slice(0, 12), t.files.length]),
     [
       ["Add a pause ", 2],
-      ["Let the call", 2],
+      ["Let the call", 1],
+      ["Add a test t", 1],
     ],
+  );
+  // The third turn is the brief that the session gave to a subagent.
+  assert.deepEqual(
+    s.turns.map((t: { subagent: string | null }) => t.subagent),
+    [null, null, "test-writer"],
   );
   // The second turn edited the timer through the shell. Its commands are counted, because they left no edit record.
   assert.deepEqual(s.turns[0].writerCommands, {});

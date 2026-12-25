@@ -25,6 +25,7 @@ Use it to look at the output without reading a real transcript.
 | `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                 |
 | `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.         |
 | `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.           |
+| `src/worktrees.ts`   | The worktrees that sessions made with `git worktree add`, read from their commands.     |
 | `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                    |
 | `src/map-page.ts`    | The page that `jaguk map` writes: its style, and a script that is kept as plain text.   |
 | `src/demo.ts`        | The invented project. The end-to-end test builds it.                                    |

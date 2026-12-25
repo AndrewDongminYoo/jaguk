@@ -584,3 +584,183 @@ test("a removed sibling directory is a worktree when a session on record made it
     store.close();
   }
 });
+
+test("a command is credited only when it can put its text into this file", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("writers", "src/timer.ts", `${line}\n`, { repo: true });
+  const file = join(dir, "src/timer.ts");
+  const scratch = "/private/tmp/claude-1/s/7/scratchpad";
+  const store = new Store(":memory:");
+  const tried = (session: string, command: string, edits: Array<Partial<EditRec>> = []): Array<string | null> => {
+    record(store, session, { cmds: [{ ts: minute(10), cwd: dir, command }], edits });
+    return authors(store, file);
+  };
+  try {
+    // A file of the same name somewhere else.
+    assert.deepEqual(
+      tried("elsewhere", `mkdir -p /tmp/repro/src && cat > /tmp/repro/src/timer.ts <<'EOF'\n${line}\nEOF`),
+      [null],
+    );
+    // An in-place edit of another file, then a search of this one.
+    assert.deepEqual(tried("other-file", `sed -i '' 's/a/b/' src/other.ts && grep -nF '${line}' src/timer.ts`), [null]);
+    // Scripts that read the file and write to the terminal.
+    assert.deepEqual(
+      tried(
+        "node-reader",
+        `node -e "const s = require('fs').readFileSync('src/timer.ts', 'utf8'); process.stdout.write(String(s.includes('${line}')))"`,
+      ),
+      [null],
+    );
+    assert.deepEqual(
+      tried(
+        "py-reader",
+        `python3 -c "import sys; sys.stdout.write(str(open('src/timer.ts').read().count('${line}')))"`,
+      ),
+      [null],
+    );
+    // A note that quotes the line, copied to another place and then removed.
+    const note = [{ ts: minute(8), path: `${scratch}/review-notes.md`, content: `timer.ts says:\n${line}\n` }];
+    assert.deepEqual(
+      tried("reviewer", `cp ${scratch}/review-notes.md docs/review.md && rm ${scratch}/review-notes.md`, note),
+      [null],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("the ways a session really writes through the shell are credited", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const scratch = "/private/tmp/claude-1/s/6/scratchpad";
+  const cases: Array<
+    [string, (file: string, dir: string) => { cwd: string; command: string; edits?: Array<Partial<EditRec>> }]
+  > = [
+    [
+      "redirect after the here-document word",
+      (_f, dir) => ({ cwd: dir, command: `cat <<'EOF' > src/timer.ts\n${line}\nEOF` }),
+    ],
+    ["tee", (_f, dir) => ({ cwd: dir, command: `echo '${line}' | tee -a src/timer.ts` })],
+    [
+      "print into an opened file",
+      (_f, dir) => ({
+        cwd: dir,
+        command: `python3 - <<'PY'\nwith open("src/timer.ts", "a") as f:\n    print("${line}", file=f)\nPY`,
+      }),
+    ],
+    [
+      "cd into the checkout first",
+      (_f, dir) => ({
+        cwd: dirname(dir),
+        command: `cd ${dir} && python3 - <<'PY'\nopen("src/timer.ts", "w").write("${line}\\n")\nPY`,
+      }),
+    ],
+    [
+      "a script made and run on one command line",
+      (file) => ({
+        cwd: "/elsewhere",
+        command: `cat > ${scratch}/one.py <<'PY'\nopen('${file}', 'w').write("${line}\\n")\nPY\npython3 ${scratch}/one.py`,
+      }),
+    ],
+    [
+      "a scratch file copied into place",
+      (file) => ({
+        cwd: "/elsewhere",
+        command: `cp ${scratch}/timer.ts ${file}`,
+        edits: [{ ts: minute(9), path: `${scratch}/timer.ts`, content: `${line}\n` }],
+      }),
+    ],
+    [
+      "a shell script that redirects",
+      (_f, dir) => ({
+        cwd: dir,
+        command: `bash ${scratch}/gen.sh`,
+        edits: [{ ts: minute(9), path: `${scratch}/gen.sh`, content: `cat > src/timer.ts <<'EOF'\n${line}\nEOF\n` }],
+      }),
+    ],
+  ];
+  cases.forEach(([what, make], i) => {
+    const dir = project(`real-${i}`, "src/timer.ts", `${line}\n`, { repo: true });
+    const file = join(dir, "src/timer.ts");
+    const store = new Store(":memory:");
+    try {
+      const { cwd, command, edits } = make(file, dir);
+      record(store, "writer", { cmds: [{ ts: minute(10), cwd, command }], edits });
+      assert.deepEqual(authors(store, file), ["writer"], what);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+test("a script must hold the whole line, not a text that the line is part of", () => {
+  const dir = project("tokens", "src/limits.ts", "export const retries = 3;\n", { repo: true });
+  const file = join(dir, "src/limits.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "longer", {
+      cmds: [
+        {
+          ts: minute(10),
+          cwd: dir,
+          command: "cat > src/limits.ts <<'EOF'\nexport const retries = 30;\nreexport const retries = 3;\nEOF",
+        },
+      ],
+    });
+    assert.deepEqual(authors(store, file), [null]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a worktree directory of another repository with the same name is not this one's", () => {
+  const content = "import { serve } from './serve';\nconst port = Number(process.env.PORT);\nserve(port);\n";
+  const dir = project("personal/api", "src/index.ts", content, { repo: true });
+  const file = join(dir, "src/index.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "work", {
+      edits: [{ ts: minute(1), path: join(root, "work/api-worktrees/feature/src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, file), [null, null, null]);
+    record(store, "mine", {
+      edits: [{ ts: minute(2), path: join(root, "personal/api-worktrees/feature/src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, file), ["mine", "mine", "mine"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a removed line that starts with -- and an added line that starts with ++ are not file headers", () => {
+  const dir = project(
+    "sql",
+    "q.sql",
+    `-- old comment\n${Array.from({ length: 30 }, (_, i) => `select ${i};`).join("\n")}\n`,
+    { repo: true },
+  );
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "first"]);
+  const lines = ["++ new marker", ...Array.from({ length: 30 }, (_, i) => `select ${i};`)];
+  lines.splice(21, 0, "select 'added';");
+  writeFileSync(join(dir, "q.sql"), `${lines.join("\n")}\n`);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "second"]);
+  assert.deepEqual(addedLines(findRepo(dir)!, "HEAD").get("q.sql"), [1, 22]);
+});
+
+test("a script that writes a file of this name from another project's directory is not credited", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("here", "src/timer.ts", `${line}\n`, { repo: true });
+  const file = join(dir, "src/timer.ts");
+  const store = new Store(":memory:");
+  try {
+    // The path in the script is relative, so only the directory that the command ran in says which file it means.
+    const command = `python3 - <<'PY'\nopen("src/timer.ts", "w").write("${line}\\n")\nPY`;
+    record(store, "there", { cmds: [{ ts: minute(10), cwd: join(root, "there"), command }] });
+    assert.deepEqual(authors(store, file), [null]);
+    record(store, "here", { cmds: [{ ts: minute(11), cwd: dir, command }] });
+    assert.deepEqual(authors(store, file), ["here"]);
+  } finally {
+    store.close();
+  }
+});

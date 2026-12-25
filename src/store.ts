@@ -6,7 +6,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mutatorKind } from "./suspects.ts";
 import type { Agent, EditKind, Hunk, ScanResult, ScanState } from "./types.ts";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 CREATE TABLE source(
@@ -418,6 +418,11 @@ export class Store {
     return this.q(
       `SELECT ${PROMPT_COLUMNS} FROM prompt WHERE session_id = ? AND sub IS NULL ORDER BY ts, seq LIMIT 1`,
     ).get(sessionId) as unknown as PromptRow | undefined;
+  }
+
+  /** Whether any file-writing command or scratch script mentions a file of this name. */
+  mentioned(name: string): boolean {
+    return this.q("SELECT 1 AS found FROM mention WHERE name = ? LIMIT 1").get(name) !== undefined;
   }
 
   /** Every command that made a git worktree. */

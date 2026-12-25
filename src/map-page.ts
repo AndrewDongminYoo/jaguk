@@ -148,10 +148,10 @@ const SCRIPT = String.raw`
   var mode = "who";
   var nodes = [];
   var newest = 0;
-  var seen = {};
+  var seen = Object.create(null);
   D.files.forEach(function (f) { f.runs.forEach(function (r) { if (r[4] >= 0) { seen[r[4]] = true; if (r[4] > newest) newest = r[4]; } }); });
   var moments = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
-  var rank = {};
+  var rank = Object.create(null);
   moments.forEach(function (m, i) { rank[m] = moments.length > 1 ? i / (moments.length - 1) : 1; });
   // Dark for the oldest line, bright for the newest.
   var RAMP = [[59, 40, 120], [53, 96, 141], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
@@ -352,7 +352,7 @@ const SCRIPT = String.raw`
 
   // The city: one building for each file, grouped by directory.
   var city = document.getElementById("city");
-  var groups = {};
+  var groups = Object.create(null);
   var orderOf = [];
   function blockOf(path, depth) {
     var parts = path.split("/");
@@ -362,7 +362,7 @@ const SCRIPT = String.raw`
   // As deep as the directories go, unless that makes more blocks than a reader can take in.
   var depth = 1;
   [99, 3, 2].some(function (d) {
-    var names = {};
+    var names = Object.create(null);
     D.files.forEach(function (f) { names[blockOf(f.path, d)] = true; });
     if (Object.keys(names).length <= 36) { depth = d; return true; }
     return false;
@@ -438,7 +438,7 @@ const SCRIPT = String.raw`
   var pin = document.getElementById("pin");
   function showFile(i) {
     var f = D.files[i];
-    var counts = {};
+    var counts = Object.create(null);
     f.runs.forEach(function (r) { counts[r[1]] = (counts[r[1]] || 0) + r[0]; });
     pin.textContent = "";
     pin.hidden = false;
@@ -451,7 +451,8 @@ const SCRIPT = String.raw`
       row.appendChild(el("span", "mono", num(counts[code])));
       pin.appendChild(row);
     });
-    pin.appendChild(el("code", "mono", "jaguk blame " + f.path));
+    // The path is quoted for a shell, because the line is there to be copied into one.
+    pin.appendChild(el("code", "mono", "jaguk blame '" + f.path.replace(/'/g, "'\\''") + "'"));
   }
   city.addEventListener("click", function (e) {
     var t = e.target;

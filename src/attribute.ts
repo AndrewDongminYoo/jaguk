@@ -7,7 +7,9 @@ import { norm, replay } from "./replay.ts";
 import type { Evidence, ReplayEvent } from "./replay.ts";
 import type { Hunk } from "./types.ts";
 import type { CmdRow, EditMeta, EditRow, Store } from "./store.ts";
-import { mutatorKinds, redirectTargets } from "./suspects.ts";
+import { readCommand, resolveIn, writtenFiles } from "./shell.ts";
+import type { Segment } from "./shell.ts";
+import { segmentKinds } from "./suspects.ts";
 import { recordedWorktrees } from "./worktrees.ts";
 
 export interface LineBlame {
@@ -47,6 +49,11 @@ export interface BlameOptions {
   until?: number;
   /** Skip `git blame`. Every line then counts as not committed. */
   noGit?: boolean;
+  /**
+   * Leave out the evidence from scripts and shell commands.
+   * That evidence needs to know when each line was committed, so it is not sound without git.
+   */
+  noScripted?: boolean;
 }
 
 /**
@@ -121,7 +128,13 @@ function sameRepository(store: Store, repo: Repo, otherTop: string): boolean {
     const made = pathAliases(otherTop)
       .flatMap((p) => recordedWorktrees(store).get(p) ?? [])
       .some((from) => tops.some((top) => from === top || from.startsWith(`${top}/`)));
-    ok = made || inside || worktreeHomes(repoName(repo)).includes(basename(dirname(otherTop)));
+    // `<name>-worktrees` holds this repository's worktrees only when it stands next to the main checkout.
+    // Another repository of the same name, somewhere else on the disk, has one too.
+    const home = dirname(otherTop);
+    const parents = new Set(pathAliases(dirname(main)));
+    const beside =
+      pathAliases(dirname(home)).some((p) => parents.has(p)) && worktreeHomes(repoName(repo)).includes(basename(home));
+    ok = made || inside || beside;
   }
   sameRepoCache.set(key, ok);
   return ok;
@@ -196,7 +209,13 @@ const SCRIPTED_MIN = 12;
 const SLACK_MS = 120_000;
 
 /** What a script does when it writes a file. A script without any of these only reads. */
-const WRITES = /write|appendFile|fileinput|shutil\.|os\.(replace|rename)|truncate\(|\bsed\b|\bpatch\b/i;
+const WRITES =
+  /\b(write_text|write_bytes|writeFile|writeFileSync|appendFile|appendFileSync|fileinput|truncate\()|shutil\.|os\.(replace|rename)|\.write(lines)?\(|open\([^)\n]*,\s*["'][wax+]|\bfile\s*=/;
+
+/** Writing to the terminal is not writing a file. */
+const TO_TERMINAL = /\b(sys|process)\.(stdout|stderr)\.write(lines)?\(/g;
+
+const writes = (script: string): boolean => WRITES.test(script.replace(TO_TERMINAL, ""));
 
 interface ScriptSource {
   /** Stands in for an edit, so that the line links to a session and a prompt like any other. */
@@ -234,39 +253,89 @@ function inCheckout(store: Store, repo: Repo, cwd: string): boolean {
  * The text must name the file by its full path or name the checkout's directory,
  * or the command must have run inside a checkout of this repository.
  */
-function concerns(
-  store: Store,
-  repo: Repo | null,
-  paths: readonly string[],
-  text: string,
-  cwd: string | null,
-): boolean {
+function concerns(store: Store, repo: Repo | null, paths: readonly string[], text: string, command: CmdRow): boolean {
   if (paths.some((p) => text.includes(p))) return true;
-  if (!repo) return cwd !== null && cwd !== "" && paths.some((p) => dirname(p) === cwd || p.startsWith(`${cwd}/`));
+  // The command's own directory, and every directory that a `cd` on its line took it to.
+  const dirs = new Set<string>();
+  if (command.cwd !== "") dirs.add(command.cwd);
+  for (const segment of readCommand(command.command, command.cwd)) if (segment.dir !== null) dirs.add(segment.dir);
+  if (!repo) return [...dirs].some((dir) => paths.some((p) => dirname(p) === dir || p.startsWith(`${dir}/`)));
   if (pathAliases(repo.top).some((top) => namesDirectory(text, top))) return true;
-  return cwd !== null && cwd !== "" && inCheckout(store, repo, cwd);
+  return [...dirs].some((dir) => inCheckout(store, repo, dir));
 }
 
 /**
- * Whether a command of one kind can have put its own text into the file called `name`.
- * A command that only reads the file, or that writes its output somewhere else, cannot, however much of the
- * file's text it quotes.
+ * Whether a text that names a file called `name` can mean this file.
+ * A relative name can. A full path can only when it is one of this file's own.
  */
-function writesInto(kind: string, command: string, text: string, name: string, ranScript: boolean): boolean {
-  switch (kind) {
-    case "redirect":
-      return redirectTargets(command).some((target) => basename(target) === name);
-    case "in-place edit":
-      return true;
-    case "script":
-      return WRITES.test(text);
-    case "file move":
-    case "git":
-      // `cp scratch/new.ts src/new.ts` and `git apply scratch/fix.patch`: the text comes from a scratch file.
-      return ranScript;
-    default:
-      return false;
+function canMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
+  let any = false;
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    let start = at;
+    while (start > 0 && /[\w@.+\-/~$]/.test(text[start - 1]!)) start--;
+    const next = text[at + name.length];
+    if (next !== undefined && /[\w-]/.test(next)) continue;
+    const word = text.slice(start, at + name.length);
+    any = true;
+    if (!word.startsWith("/") || isOurs(resolve(word))) return true;
   }
+  // A script that gets the file's name as an argument does not hold it.
+  return !any;
+}
+
+/**
+ * Whether a command line can have put text into this file.
+ * Each simple command of the line is looked at alone, so that `sed -i x other.ts && grep line this.ts` does not count.
+ * `scripts` holds the scratch files that the line may run or copy, by name.
+ */
+function canWrite(
+  command: string,
+  cwd: string,
+  name: string,
+  isOurs: (path: string) => boolean,
+  scripts: ReadonlyMap<string, string>,
+  depth = 0,
+): boolean {
+  const isThisFile = (segment: Segment, word: string): boolean => {
+    if (basename(word) !== name) return false;
+    const full = resolveIn(segment.dir, word);
+    return full === null ? !word.startsWith("/") : isOurs(full);
+  };
+  for (const segment of readCommand(command, cwd)) {
+    // `cat > file`, `cat <<EOF >> file`, `… | tee file`
+    const targets = [...segment.redirects];
+    if (segment.argv[0] === "tee") targets.push(...segment.argv.slice(1).filter((w) => !w.startsWith("-")));
+    if (targets.some((word) => isThisFile(segment, word))) return true;
+
+    const kinds = segmentKinds(segment);
+    if (kinds.includes("in-place edit") && segment.argv.some((word) => isThisFile(segment, word))) return true;
+
+    const named = [...scripts].filter(([script]) => segment.argv.some((word) => basename(word) === script));
+    if (kinds.includes("script")) {
+      const program = basename(
+        segment.argv.find((w) => /^(?:.*\/)?(python3?|node|bun|ruby|deno|tsx|osascript|bash|sh|zsh)$/.test(w)) ?? "",
+      );
+      const inline = segment.argv.findIndex((w) => w === "-c" || w === "-e" || w === "--eval");
+      const texts = [...segment.bodies, ...named.map(([, text]) => text)];
+      if (inline >= 0 && segment.argv[inline + 1] !== undefined) texts.push(segment.argv[inline + 1]!);
+      for (const text of texts) {
+        if (!canMean(text, name, isOurs)) continue;
+        // A shell script writes the way a command line does.
+        if (/^(bash|sh|zsh)$/.test(program)) {
+          if (depth < 2 && canWrite(text, segment.dir ?? cwd, name, isOurs, scripts, depth + 1)) return true;
+        } else if (writes(text)) return true;
+      }
+    }
+    // `cp scratch/new.ts src/new.ts`: the text comes from a scratch file, and it goes into this file.
+    if (named.length > 0 && /^(cp|mv|install|rsync)$/.test(basename(segment.argv[0] ?? ""))) {
+      const to = segment.argv.at(-1) ?? "";
+      const full = resolveIn(segment.dir, to);
+      if (isThisFile(segment, to) || (full !== null && isOurs(`${full}/${name}`))) return true;
+    }
+    // `git apply scratch/fix.patch`
+    if (named.length > 0 && kinds.includes("git") && segment.argv.some((w) => w === "apply" || w === "am")) return true;
+  }
+  return false;
 }
 
 /**
@@ -292,6 +361,16 @@ function creditScripted(
   const used = new Set<number>();
   // A file is not the script that wrote it, even when the whole project lives in a scratch directory.
   const self = new Set(paths);
+  // A command that ran in another checkout of the repository wrote that checkout's copy of the file.
+  // The text reached this copy through git, so the same place in a sibling checkout counts as this file.
+  const rel = repo ? relative(repo.top, path) : "";
+  const isOurs = (full: string): boolean =>
+    self.has(full) ||
+    (repo !== null &&
+      rel !== "" &&
+      !rel.startsWith("..") &&
+      full.endsWith(`/${rel}`) &&
+      sameRepository(store, repo, full.slice(0, -(rel.length + 1))));
 
   const standIn = (cmd: CmdRow, tool: string): EditMeta => ({
     id: -cmd.id,
@@ -315,13 +394,14 @@ function creditScripted(
   const runners = new Map<string, CmdRow[]>();
   const runnerOf = (
     scriptName: string,
+    text: string,
     sessionId: string,
     after: number,
-    text: string,
     not = 0,
   ): CmdRow | undefined => {
     let named = runners.get(scriptName);
     if (!named) runners.set(scriptName, (named = store.writersMentioning(scriptName, until)));
+    const script = new Map([[scriptName, text]]);
     // Newest first, so the last one that qualifies is the first run.
     return named
       .filter(
@@ -329,7 +409,7 @@ function creditScripted(
           c.id !== not &&
           c.sessionId === sessionId &&
           c.ts > after - SLACK_MS &&
-          mutatorKinds(c.command).some((kind) => writesInto(kind, c.command, `${c.command}\n${text}`, name, true)),
+          canWrite(c.command, c.cwd, name, isOurs, script),
       )
       .at(-1);
   };
@@ -338,23 +418,26 @@ function creditScripted(
     let scripts = sessionScripts.get(cmd.sessionId);
     if (!scripts) sessionScripts.set(cmd.sessionId, (scripts = store.scriptsOfSession(cmd.sessionId)));
     // A scratch file that the command names speaks for the command: it is what the command ran, or copied.
-    const ran = scripts.filter(
-      (e) => e.ts <= cmd.ts + SLACK_MS && !self.has(e.path) && cmd.command.includes(basename(e.path)),
+    const ran = store.withPayloads(
+      scripts.filter((e) => e.ts <= cmd.ts + SLACK_MS && !self.has(e.path) && cmd.command.includes(basename(e.path))),
     );
-    const text = [cmd.command, ...store.withPayloads(ran).map(hunkText)].join("\n");
-    if (mutatorKinds(cmd.command).some((kind) => writesInto(kind, cmd.command, text, name, ran.length > 0))) {
-      if (!concerns(store, repo, paths, text, cmd.cwd)) continue;
+    const byName = new Map(ran.map((e) => [basename(e.path), hunkText(e)]));
+    const text = [cmd.command, ...byName.values()].join("\n");
+    if (canWrite(cmd.command, cmd.cwd, name, isOurs, byName)) {
+      if (!concerns(store, repo, paths, text, cmd)) continue;
       for (const e of ran) used.add(e.id);
       sources.push({ meta: standIn(cmd, "Bash"), text });
       continue;
     }
     // The command wrote its text into some other file. That file may be a patch script: `cat > scratch/fix.py <<EOF`.
-    // It counts when the same session went on to run it, and then the run is what wrote the lines.
-    for (const target of redirectTargets(cmd.command)) {
-      const scriptName = basename(target);
+    // It counts when the same session went on to run it, in this command line or a later one,
+    // and then the run is what wrote the lines.
+    for (const { word } of writtenFiles(cmd.command, cmd.cwd)) {
+      const scriptName = basename(word);
       if (scriptName === name) continue;
-      const runner = runnerOf(scriptName, cmd.sessionId, cmd.ts, text, cmd.id);
-      if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
+      const here = canWrite(cmd.command, cmd.cwd, name, isOurs, new Map([[scriptName, cmd.command]])) ? cmd : undefined;
+      const runner = here ?? runnerOf(scriptName, cmd.command, cmd.sessionId, cmd.ts, cmd.id);
+      if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
       sources.push({ meta: standIn(runner, "script"), text });
       break;
     }
@@ -365,8 +448,8 @@ function creditScripted(
   for (const e of store.scriptsMentioning(name, until)) {
     if (used.has(e.id) || self.has(e.path)) continue;
     const text = hunkText(e);
-    const runner = runnerOf(basename(e.path), e.sessionId, e.ts, text);
-    if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner.cwd)) continue;
+    const runner = runnerOf(basename(e.path), text, e.sessionId, e.ts);
+    if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
     sources.push({ meta: standIn(runner, "script"), text });
   }
   sources.sort((a, b) => b.meta.ts - a.meta.ts);
@@ -509,10 +592,12 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
   const created = history.find((e) => !e.foreign && e.kind === "create")?.ts;
   const floor = recorded.length > 0 ? Math.max(...recorded) - SLACK_MS : created !== undefined ? created - SLACK_MS : 0;
   const ceiling = Math.min(until, written);
-  const scripted = creditScripted(store, repo, paths, lines, ceiling, (l) => {
-    if (l.sha === null) return [floor, ceiling];
-    return [0, Math.min(ceiling, (gitBlame?.commits.get(l.sha)?.time ?? Infinity) + SLACK_MS)];
-  });
+  const scripted = options.noScripted
+    ? []
+    : creditScripted(store, repo, paths, lines, ceiling, (l) => {
+        if (l.sha === null) return [floor, ceiling];
+        return [0, Math.min(ceiling, (gitBlame?.commits.get(l.sha)?.time ?? Infinity) + SLACK_MS)];
+      });
 
   return {
     path,

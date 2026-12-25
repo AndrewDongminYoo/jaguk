@@ -159,7 +159,7 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
    * would have no model, and a session that ended in plain text would seem to end early.
    */
   const noteAssistant = (line: Buffer): void => {
-    const at = line.subarray(0, 200).indexOf(N_MODEL);
+    const at = line.subarray(0, 1200).indexOf(N_MODEL);
     if (at < 0) return;
     const start = at + N_MODEL.length;
     const end = line.indexOf(34, start);
@@ -167,8 +167,22 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
     const model = line.toString("utf8", start, end);
     if (model === "<synthetic>") return;
     state.model = model;
-    const s = state.sessionId === null ? undefined : sessions.get(state.sessionId);
-    if (!s) return;
+    if (state.sessionId === null) return;
+    let s = sessions.get(state.sessionId);
+    if (!s) {
+      // A resumed scan has read no line of this session yet, and knows its id from the last run.
+      s = {
+        id: state.sessionId,
+        agent: "claude",
+        cwd: null,
+        branch: null,
+        title: null,
+        model: null,
+        firstTs: 0,
+        lastTs: 0,
+      };
+      sessions.set(s.id, s);
+    }
     if (sub === null) s.model = model;
     const tail = line.subarray(Math.max(0, line.length - 1200));
     const stamp = tail.lastIndexOf(N_TIME);

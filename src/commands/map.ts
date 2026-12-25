@@ -9,7 +9,7 @@ import { HISTORY, UNKNOWN, renderMapPage } from "../map-page.ts";
 import type { MapData, MapFile } from "../map-page.ts";
 import type { Evidence } from "../replay.ts";
 import type { EditMeta } from "../store.ts";
-import { bold, dim, oneLine, plural, print, printJson, tilde } from "../term.ts";
+import { bold, dim, oneLine, plural, print, printJson, safe, tilde } from "../term.ts";
 
 /** Files whose lines nobody writes by hand, and files that are not text. */
 const SKIP =
@@ -44,6 +44,8 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
   const tracked = (git(repo.top, ["ls-files", "-z"]) ?? "").split("\0").filter((p) => p !== "");
   const changed = status(repo);
   const dirty = new Set(changed.map((s) => s.path));
+  // A tracked file that `git status` does not list has every line committed, whether or not git was asked about it.
+  const committed = new Set(tracked.filter((p) => !dirty.has(p)));
   const paths = [...new Set([...tracked, ...changed.filter((s) => s.code === "??").map((s) => s.path)])].sort();
 
   const authors = new Authors(ctx.store, ctx.liveIds);
@@ -107,7 +109,12 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
     }
     // git is asked only about a file with uncommitted changes, where it tells an unknown line from a committed one.
     const isDirty = dirty.has(rel);
-    const fb = blameFile(ctx.store, path, { noGit: !isDirty });
+    let fb = blameFile(ctx.store, path, { noGit: !isDirty, noScripted: !isDirty });
+    // Evidence from scripts needs the time each line was committed. Where a script names the file and a line is
+    // still open, the file is read again with git, so that the page says what `jaguk blame` says.
+    if (!isDirty && fb.lines.some((l) => l.edit === null) && ctx.store.mentioned(rel.slice(rel.lastIndexOf("/") + 1))) {
+      fb = blameFile(ctx.store, path);
+    }
     if (fb.binary || fb.lines.length === 0) {
       skipped++;
       continue;
@@ -126,7 +133,7 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
         prompt = promptFor(l.edit);
         evidence = EVIDENCE_CODE[l.evidence ?? "exact"];
       } else {
-        who = isDirty && l.sha === null ? UNKNOWN : HISTORY;
+        who = l.sha === null && !committed.has(rel) ? UNKNOWN : HISTORY;
       }
       const run = draft.runs.at(-1);
       if (run && run[1] === who && run[2] === prompt && run[3] === evidence && run[4] === minute) run[0]++;
@@ -194,7 +201,7 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
   print(
     [
       "",
-      `  ${bold(`${repoName(repo)} (${repo.branch})`)}  ${dim(`${plural(files.length, "file")} · ${total.toLocaleString("en-US")} lines`)}`,
+      `  ${bold(safe(`${repoName(repo)} (${repo.branch})`))}  ${dim(`${plural(files.length, "file")} · ${total.toLocaleString("en-US")} lines`)}`,
       `  ${plural(list.length, "session")} wrote ${written.toLocaleString("en-US")} of them ${dim(`(${total ? Math.round((written / total) * 100) : 0}%)`)}` +
         (skipped > 0 ? dim(` · ${plural(skipped, "file")} left out: generated, binary or large`) : ""),
       "",

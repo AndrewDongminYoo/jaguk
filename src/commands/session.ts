@@ -37,7 +37,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
   }
   if (matches.length > 1) {
     process.stderr.write(`jaguk: ${args.id} matches ${matches.length} sessions:\n`);
-    for (const s of matches) process.stderr.write(`  ${s.id}  ${stamp(s.lastTs)}  ${s.cwd ?? ""}\n`);
+    for (const s of matches) process.stderr.write(`  ${safe(s.id)}  ${stamp(s.lastTs)}  ${safe(s.cwd ?? "")}\n`);
     return 1;
   }
   const session = matches[0]!;

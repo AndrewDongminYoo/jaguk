@@ -255,9 +255,14 @@ A short line such as `}` keeps its author only between two lines that also match
 
 `elsewhere` follows work through a worktree.
 An edit made at `repo-worktrees/feature/src/a.ts` is the same file as `repo/src/a.ts` when both checkouts share one `.git` directory.
-A worktree that has been removed cannot be asked.
-It is accepted only where worktrees are put on purpose: under a `worktrees` directory inside the repository, or in a directory named `<repository>-worktrees`.
+A worktree that has been removed cannot be asked, but the command that made it can.
+A removed directory is accepted when a session on record made it with `git worktree add` from this repository, or when it was where worktrees are put on purpose: under a `worktrees` directory inside the repository, or in a directory named `<repository>-worktrees`.
+A directory that only starts with the repository's name, as `api-docs` does for `api`, is another project.
 An edit of the path itself always comes first, and an edit elsewhere explains only what is left.
+
+A subagent's transcript records an edit as a call and a plain "updated successfully", with no patch and no line numbers.
+`jaguk` rebuilds such an edit from what the call asked for, and finds its lines in the file by their text.
+The line then names the session that started the subagent, and the prompt is what the person had asked that session, not the brief that the session wrote for the subagent.
 
 `scripted` covers a session that edits through the shell: a here-document, `python3 -c`, or a patch script that it wrote to a scratch directory and then ran.
 The claim is weaker than an edit record, so five conditions apply.
@@ -319,7 +324,7 @@ Delete the index to forget: `jaguk index --rebuild` reads again whatever transcr
 - `live` sees the files that sessions edited with Edit, Write or a patch. A file changed only through the shell does not appear in a session's recent files.
 - A line shorter than a few characters, such as `}`, is credited by its position among its neighbours. After heavy rewriting by hand, such a line can stay unknown.
 - A formatter that changes more than spacing, quotes, commas and parentheses makes a line unknown. `a+b` rewritten as `a + b` is such a change.
-- A removed worktree that was a sibling directory with another name, such as `repo-feature`, is not recognised. While it exists it is, because then git can be asked.
+- A removed worktree in a sibling directory, such as `repo-feature`, is recognised only when the `git worktree add` that made it is on record with its path written out. A path that came from a variable defined outside that command line is not guessed.
 
 ## Development
 

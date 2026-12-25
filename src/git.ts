@@ -154,11 +154,13 @@ export function addedLines(repo: Repo, rev: string): Map<string, number[]> {
   const files = new Map<string, number[]>();
   if (out === null) return files;
   let lines: number[] | null = null;
-  let afterOld = false;
+  let inHunks = false;
   for (const line of out.split("\n")) {
-    // A file header is the pair "--- a" then "+++ b". An added line that reads "++ x" also starts with "+++".
-    const header = afterOld && line.startsWith("+++ ");
-    afterOld = line.startsWith("--- ");
+    // A file's headers come before its first hunk. Inside the hunks, a removed line that reads "-- x" and an added
+    // line that reads "++ y" look like headers and are not.
+    if (line.startsWith("diff --git ")) inHunks = false;
+    else if (line.startsWith("@@ ")) inHunks = true;
+    const header = !inHunks && line.startsWith("+++ ");
     if (header) {
       lines = null;
       if (line.startsWith("+++ b/")) {

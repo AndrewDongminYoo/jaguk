@@ -85,10 +85,13 @@ export function print(text: string): void {
   process.stdout.write(scrub(text.endsWith("\n") ? text : `${text}\n`));
 }
 
-/** Prints a value as JSON. C1 control characters, which JSON leaves as they are, are written as escapes. */
+/**
+ * Prints a value as JSON.
+ * C1 control characters and the characters that reorder text, which JSON leaves as they are, are written as escapes.
+ */
 export function printJson(value: unknown): void {
   const text = JSON.stringify(value, null, 2).replace(
-    /[\u007f-\u009f]/g,
+    /[\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
   process.stdout.write(`${text}\n`);

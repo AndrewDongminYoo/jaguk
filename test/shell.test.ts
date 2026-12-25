@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderMapPage } from "../src/map-page.ts";
+import { readCommand, writtenFiles } from "../src/shell.ts";
+import { mutatorKind, mutatorKinds, redirectTargets } from "../src/suspects.ts";
+
+test("a here-document is lifted out of the line, and what follows it still belongs to the command", () => {
+  const [cat, python] = readCommand(
+    "cd /repo && cat > /scratch/fix.py <<'PY'\nopen('a.ts', 'w').write('x > y')\nPY\npython3 /scratch/fix.py",
+    "/home",
+  );
+  // `cd` is a command of its own; the two after it run where it went.
+  assert.equal(readCommand("cd /repo && ls", "/home")[1]!.dir, "/repo");
+  const all = readCommand(
+    "cd /repo && cat > /scratch/fix.py <<'PY'\nopen('a.ts', 'w').write('x > y')\nPY\npython3 /scratch/fix.py",
+    "/home",
+  );
+  assert.deepEqual(
+    all.map((s) => [s.argv.join(" "), s.redirects, s.bodies.length, s.dir]),
+    [
+      ["cd /repo", [], 0, "/home"],
+      ["cat", ["/scratch/fix.py"], 1, "/repo"],
+      ["python3 /scratch/fix.py", [], 0, "/repo"],
+    ],
+  );
+  assert.equal(all[1]!.bodies[0], "open('a.ts', 'w').write('x > y')\n");
+  assert.ok(cat && python);
+
+  // The redirect may come after the here-document word.
+  assert.deepEqual(redirectTargets("cat <<'EOF' >> src/timer.ts\nconst a = 1;\nEOF"), ["src/timer.ts"]);
+  assert.deepEqual(redirectTargets("cat <<EOF > src/timer.ts\nx\nEOF\necho done"), ["src/timer.ts"]);
+  // A here-string is not a here-document.
+  assert.deepEqual(redirectTargets('grep foo <<< "$x" > out.txt'), ["out.txt"]);
+});
+
+test("redirects are told from the other uses of `>`", () => {
+  const none = [
+    'rg -n "items.filter((x) => x.done)" src/list.ts',
+    "rg 'a -> b' src/",
+    "node -e x=>y",
+    "[[ $a > $b ]] && echo more",
+    "if (( a > b )); then echo more; fi",
+    "echo a # > commented.txt",
+    "make > /dev/stderr",
+    "npm test > /dev/null 2>&1",
+    "npm test 2>&1 >&2",
+    "diff <(sort a) <(sort b)",
+    'test "$n" >= 3',
+  ];
+  for (const command of none) assert.deepEqual(redirectTargets(command), [], command);
+
+  const some: Array<[string, string[]]> = [
+    ["echo x > out.txt", ["out.txt"]],
+    ["echo x >> out.txt", ["out.txt"]],
+    ["echo x >| out.txt", ["out.txt"]],
+    ["echo x >\tout.txt", ["out.txt"]],
+    ["make &> all.log", ["all.log"]],
+    ["make >& all.log", ["all.log"]],
+    ["echo x > my\\ file.txt", ["my file.txt"]],
+    ['echo x > "$DIR/notes.md"', ["$DIR/notes.md"]],
+    ["D=/tmp/out; echo x > $D/notes.md", ["/tmp/out/notes.md"]],
+    ["x=`grep a b > inner.txt`", ["inner.txt"]],
+    ["echo line | tee -a src/timer.ts", ["src/timer.ts"]],
+    ["grep -n a b > /tmp/one.txt; grep -n c d 2> two.txt", ["/tmp/one.txt", "two.txt"]],
+  ];
+  for (const [command, targets] of some) assert.deepEqual(redirectTargets(command), targets, command);
+});
+
+test("a path is resolved against the directory that the command ran in", () => {
+  assert.deepEqual(writtenFiles("cd pkg && echo x > src/a.ts", "/repo"), [
+    { word: "src/a.ts", path: "/repo/pkg/src/a.ts" },
+  ]);
+  assert.deepEqual(writtenFiles("echo x > /abs/a.ts", "/repo"), [{ word: "/abs/a.ts", path: "/abs/a.ts" }]);
+  // A directory that cannot be followed makes the path unknown, not wrong.
+  assert.deepEqual(writtenFiles('cd "$SOMEWHERE" && echo x > a.ts', "/repo"), [{ word: "a.ts", path: null }]);
+  assert.deepEqual(writtenFiles("echo x > ~/a.ts", "/repo"), [{ word: "~/a.ts", path: null }]);
+});
+
+test("a program is known by its place in the command, not by its name in a quoted string", () => {
+  assert.equal(mutatorKind('rg "prettier --write" docs/'), null);
+  assert.equal(mutatorKind("sqlite3 db \"SELECT * FROM cmd WHERE command LIKE '%sed -i%'\""), null);
+  assert.equal(mutatorKind("cat notes.md"), null);
+  assert.equal(mutatorKind("node_modules/.bin/prettier --write src/"), "formatter");
+  assert.equal(mutatorKind("fvm dart format lib/"), "formatter");
+  assert.equal(mutatorKind("git -C /repo status --short"), null);
+  assert.equal(mutatorKind("git -C /repo stash"), "git");
+  assert.equal(mutatorKind("bun install"), "generator");
+  assert.equal(mutatorKind('bash "$S/gen.sh"'), "script");
+  assert.equal(mutatorKind("python3 - <<'EOF'\nprint('git reset --hard')\nEOF"), "script");
+  assert.deepEqual(mutatorKinds("cat > x.py <<'PY'\nprint(1)\nPY\npython3 x.py && git -C . checkout -- a"), [
+    "git",
+    "script",
+    "redirect",
+  ]);
+});
+
+test("the page keeps text from a prompt or a path out of its markup", () => {
+  const html = renderMapPage({
+    repository: 'r"><img src=x onerror=alert(1)>',
+    branch: "</script><script>alert(2)</script>",
+    generated: 0,
+    epoch: 0,
+    skipped: 0,
+    sessions: [
+      {
+        id: "<img>",
+        label: "A",
+        colour: "hsl(1 70% 60%)",
+        agent: "claude",
+        model: "<b>",
+        first: 0,
+        last: 1,
+        lines: 1,
+        live: false,
+        prompts: [0],
+      },
+    ],
+    prompts: ["</script><script>alert(3)</script><!-- & \u2028"],
+    files: [{ path: "src/<img src=x onerror=alert(4)>.ts", lines: 1, dirty: false, runs: [[1, 0, 0, 0, 0]] }],
+  });
+  const data = /<script type="application\/json" id="data">(.*?)<\/script>/s.exec(html)![1]!;
+  assert.doesNotMatch(data, /[<>&\u2028\u2029]/);
+  assert.equal(JSON.parse(data).prompts[0], "</script><script>alert(3)</script><!-- & \u2028");
+  // Two script elements: the data, which is not run, and the one script whose hash the policy names.
+  assert.equal(html.match(/<script/g)!.length, 2);
+  assert.match(html, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
+  assert.doesNotMatch(html, /innerHTML|cssText|\.setAttribute\("style"/);
+});
