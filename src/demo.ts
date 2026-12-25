@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeHunks, splitLines } from "./patch.ts";
 import type { Hunk } from "./types.ts";
@@ -15,13 +15,14 @@ export interface Demo {
   repo: string;
   /** Environment that points jaguk at the invented transcripts and at an index of its own. */
   env: Record<string, string>;
-  sessions: { pause: string; format: string; chime: string };
+  sessions: { pause: string; format: string; chime: string; other: string };
 }
 
 const SESSION = {
   pause: "a11ce000-0000-4000-8000-00000000a001",
   format: "b0b00000-0000-4000-8000-00000000b002",
   chime: "c4a12000-0000-4000-8000-00000000c003",
+  other: "d0d00000-0000-4000-8000-00000000d004",
 };
 
 const MINUTE = 60_000;
@@ -343,9 +344,23 @@ function git(repo: string, ts: number, args: string[]): void {
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
 }
 
-/** Builds the invented project under `root`, replacing what was there. `now` is when the newest event happened. */
+/** A directory that holds this file was made by `buildDemo`, and may be replaced by it. */
+const MARKER = ".jaguk-demo";
+
+/**
+ * Builds the invented project in `root`. `now` is when the newest event happened.
+ * `root` must be missing, empty, or an earlier demo. Any other directory is left alone and an error is thrown.
+ */
 export function buildDemo(root: string, now = Date.now()): Demo {
-  rmSync(root, { recursive: true, force: true });
+  if (existsSync(root)) {
+    if (!lstatSync(root).isDirectory()) throw new Error(`${root} is not a directory`);
+    if (readdirSync(root).length > 0 && !existsSync(join(root, MARKER))) {
+      throw new Error(`${root} is not empty and was not made by \`jaguk demo\`. It is left as it is.`);
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, MARKER), "");
   const repo = join(root, "tea-timer");
   const worktree = join(root, "tea-timer-worktrees", "chime");
   const claude = join(root, "claude");
@@ -427,6 +442,15 @@ export function buildDemo(root: string, now = Date.now()): Demo {
 
   // And one line that nobody on record wrote.
   put("README.md", README_1, at(200));
+
+  // A session in another project wrote a file of the same name with the same line. It has nothing to do with this one.
+  const other = new ClaudeLog(SESSION.other, join(root, "other-app"), "claude-opus-5-6", "Steep time");
+  other.prompt(at(139), "Set the default steep time to four minutes.");
+  other.bash(
+    at(140),
+    "cat > src/timer.ts <<'EOF'\nconst DEFAULT_MINUTES = 4;\nexport const SECONDS = DEFAULT_MINUTES * 60;\nEOF",
+  );
+  other.save(join(claude, "projects", "-demo-other-app", `${SESSION.other}.jsonl`));
 
   pause.save(join(claude, "projects", "-demo-tea-timer", `${SESSION.pause}.jsonl`));
   chime.save(join(claude, "projects", "-demo-tea-timer-worktrees-chime", `${SESSION.chime}.jsonl`));

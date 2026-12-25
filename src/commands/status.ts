@@ -19,7 +19,10 @@ import {
   padStart,
   page,
   plural,
+  print,
+  printJson,
   red,
+  safe,
   stamp,
   truncate,
   width,
@@ -63,7 +66,8 @@ export function ranges(numbers: number[], limit = 6): string {
 }
 
 /** Shortens a path from the left, where it says the least. */
-function tail(path: string, max: number): string {
+function tail(raw: string, max: number): string {
+  const path = safe(raw);
   if (width(path) <= max) return path;
   let out = path;
   while (width(out) > max - 1 && out.includes("/")) out = out.slice(out.indexOf("/") + 1);
@@ -153,49 +157,43 @@ export async function statusCommand(ctx: Context, args: { dir: string; json: boo
   const total = list.reduce((n, a) => n + a.lines, 0) + unknownTotal;
 
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          repository: repo.top,
-          branch: repo.branch,
-          changed: entries.length,
-          uncommittedLines: total,
-          unknownLines: unknownTotal,
-          sessions: list.map(authorJson),
-          files: reports.map((r) => ({
-            path: r.path,
-            status: r.code.trim(),
-            added: r.added,
-            removed: r.removed,
-            skipped: r.skipped,
-            sessions: Object.fromEntries(r.bySession),
-            unknown: r.unknown,
-            lastRecordedEdit: r.lastEdit
-              ? { session: r.lastEdit.sessionId, at: new Date(r.lastEdit.ts).toISOString() }
-              : null,
-            lastWrite: r.mtime ? new Date(r.mtime).toISOString() : null,
-            lastWriteRecorded: r.lastWriteRecorded,
-            suspects: r.suspects.map((s) => ({
-              session: s.sessionId,
-              at: new Date(s.ts).toISOString(),
-              kind: s.kind,
-              command: s.command,
-            })),
-          })),
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    printJson({
+      repository: repo.top,
+      branch: repo.branch,
+      changed: entries.length,
+      uncommittedLines: total,
+      unknownLines: unknownTotal,
+      sessions: list.map(authorJson),
+      files: reports.map((r) => ({
+        path: r.path,
+        status: r.code.trim(),
+        added: r.added,
+        removed: r.removed,
+        skipped: r.skipped,
+        sessions: Object.fromEntries(r.bySession),
+        unknown: r.unknown,
+        lastRecordedEdit: r.lastEdit
+          ? { session: r.lastEdit.sessionId, at: new Date(r.lastEdit.ts).toISOString() }
+          : null,
+        lastWrite: r.mtime ? new Date(r.mtime).toISOString() : null,
+        lastWriteRecorded: r.lastWriteRecorded,
+        suspects: r.suspects.map((s) => ({
+          session: s.sessionId,
+          at: new Date(s.ts).toISOString(),
+          kind: s.kind,
+          command: s.command,
+        })),
+      })),
+    });
     return 0;
   }
 
   const cols = columns();
   const out: string[] = [""];
-  const name = `${repoName(repo)} (${repo.branch})`;
+  const name = safe(`${repoName(repo)} (${repo.branch})`);
   if (entries.length === 0) {
     out.push(`  ${bold(name)}  ${dim("nothing uncommitted: every line here is in a commit. Try `jaguk log`.")}`, "");
-    process.stdout.write(`${out.join("\n")}\n`);
+    print(out.join("\n"));
     return 0;
   }
   const added = reports.reduce((n, r) => n + r.added, 0);

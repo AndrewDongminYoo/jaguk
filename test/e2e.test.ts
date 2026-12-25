@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -168,4 +168,24 @@ test("the text output names the commands that could explain an unknown line", ()
   assert.match(r.stdout, /sed -i '' 's\/DEFAULT_MINUTES = 3\/DEFAULT_MINUTES = 4\/'.* ← in-place edit/);
   assert.match(r.stdout, /no session ran a command near that time/);
   assert.doesNotMatch(r.stdout, /\x1b\[/);
+});
+
+test("a control character in a file does not reach the terminal", () => {
+  const ESC = String.fromCharCode(27);
+  const BEL = String.fromCharCode(7);
+  writeFileSync(join(demo.repo, "notes.txt"), `first${ESC}]0;retitled${BEL} line\nsecond${ESC}[2J line\n`);
+  try {
+    const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cli, "blame", "notes.txt"], {
+      cwd: demo.repo,
+      encoding: "utf8",
+      env: { ...process.env, ...demo.env, FORCE_COLOR: "1", JAGUK_NO_PAGER: "1" },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /first/);
+    // Colour codes are this program's own. Nothing else that starts with ESC may pass.
+    assert.doesNotMatch(r.stdout.replaceAll(/\x1b\[[0-9;]*m/g, ""), /[\x00-\x09\x0b-\x1f\x7f]/);
+    assert.equal(r.stdout.includes(`${ESC}[2J`), false);
+  } finally {
+    rmSync(join(demo.repo, "notes.txt"));
+  }
 });

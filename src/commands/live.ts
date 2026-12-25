@@ -22,7 +22,11 @@ import {
   green,
   padEnd,
   plural,
+  print,
+  printJson,
   red,
+  safe,
+  scrub,
   truncate,
   yellow,
 } from "../term.ts";
@@ -173,10 +177,10 @@ function render(snap: Snapshot, hours: number): string {
 
   for (const r of snap.rows) {
     const glyph = r.session.status === "idle" ? dim("○") : r.session.status === "unknown" ? yellow("◌") : green("●");
-    const what = `${r.session.agent}${r.model ? ` ${r.model}` : ""}`;
+    const what = safe(`${r.session.agent}${r.model ? ` ${r.model}` : ""}`);
     out.push(
       `  ${glyph} ${bold(fg(r.colour, r.label))}  ${padEnd(bold(truncate(place(r, home), 44)), 44)} ` +
-        `${dim(`${what} · ${r.session.sessionId.slice(0, 8)} · ${r.session.status} · ${ago(r.active, snap.now)}`)}`,
+        `${dim(`${what} · ${r.session.sessionId.slice(0, 8)} · ${safe(r.session.status)} · ${ago(r.active, snap.now)}`)}`,
     );
     if (r.session.name && r.session.name !== r.prompt) out.push(`       ${truncate(r.session.name, cols - 10)}`);
     if (r.prompt) out.push(`       ${fg(r.colour, quote(r.prompt, cols - 10))}`);
@@ -205,14 +209,15 @@ function render(snap: Snapshot, hours: number): string {
 
   if (trouble > 0) out.push("");
   for (const g of snap.shared) {
-    const where = g.where.startsWith(home) ? `~${g.where.slice(home.length)}` : g.where;
+    const where = safe(g.where.startsWith(home) ? `~${g.where.slice(home.length)}` : g.where);
     out.push(
       `  ${yellow("⚠")} ${g.rows.map((r) => bold(fg(r.colour, r.label))).join(dim(" and "))} ${dim("share one working tree:")} ${where}`,
     );
   }
   for (const c of open.slice(0, 12)) {
     const both = c.by.filter((b) => b.live).length > 1;
-    const where = c.shown.length > cols - 6 ? `…${c.shown.slice(-(cols - 7))}` : c.shown;
+    const shown = safe(c.shown);
+    const where = shown.length > cols - 6 ? `…${shown.slice(-(cols - 7))}` : shown;
     out.push(`  ${both ? red("⚠") : yellow("⚠")} ${bold(where)}`);
     out.push(
       `      ${c.by.map((b) => `${tag(b.sessionId)} ${dim(clock(b.ts).slice(0, 5))}`).join(dim("  ·  "))}  ${dim("not committed")}`,
@@ -235,43 +240,37 @@ export async function liveCommand(
 ): Promise<number> {
   if (args.json) {
     const snap = snapshot(ctx, args.hours);
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          at: new Date(snap.now).toISOString(),
-          sessions: snap.rows.map((r) => ({
-            label: r.label,
-            session: r.session.sessionId,
-            agent: r.session.agent,
-            model: r.model || null,
-            pid: r.session.pid,
-            cwd: r.session.cwd,
-            repository: r.repo?.top ?? null,
-            branch: r.repo?.branch ?? null,
-            status: r.session.status,
-            name: r.session.name,
-            lastPrompt: r.prompt,
-            lastActive: new Date(r.active).toISOString(),
-            recentFiles: [...new Set(r.edits.map((e) => e.path))],
-          })),
-          sharedWorkingTrees: snap.shared.map((g) => ({
-            path: g.where,
-            sessions: g.rows.map((r) => r.session.sessionId),
-          })),
-          contestedFiles: snap.contests.map((c) => ({
-            path: c.path,
-            committed: c.committed,
-            sessions: c.by.map((b) => ({ session: b.sessionId, lastEdit: new Date(b.ts).toISOString(), live: b.live })),
-          })),
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    printJson({
+      at: new Date(snap.now).toISOString(),
+      sessions: snap.rows.map((r) => ({
+        label: r.label,
+        session: r.session.sessionId,
+        agent: r.session.agent,
+        model: r.model || null,
+        pid: r.session.pid,
+        cwd: r.session.cwd,
+        repository: r.repo?.top ?? null,
+        branch: r.repo?.branch ?? null,
+        status: r.session.status,
+        name: r.session.name,
+        lastPrompt: r.prompt,
+        lastActive: new Date(r.active).toISOString(),
+        recentFiles: [...new Set(r.edits.map((e) => e.path))],
+      })),
+      sharedWorkingTrees: snap.shared.map((g) => ({
+        path: g.where,
+        sessions: g.rows.map((r) => r.session.sessionId),
+      })),
+      contestedFiles: snap.contests.map((c) => ({
+        path: c.path,
+        committed: c.committed,
+        sessions: c.by.map((b) => ({ session: b.sessionId, lastEdit: new Date(b.ts).toISOString(), live: b.live })),
+      })),
+    });
     return 0;
   }
   if (!args.watch) {
-    process.stdout.write(`${render(snapshot(ctx, args.hours), args.hours)}\n`);
+    print(render(snapshot(ctx, args.hours), args.hours));
     return 0;
   }
   process.on("SIGINT", () => {
@@ -281,7 +280,9 @@ export async function liveCommand(
   process.stdout.write("\x1b[?25l");
   for (;;) {
     updateIndex(ctx.store, ctx.roots);
-    process.stdout.write(`\x1b[2J\x1b[H${render(snapshot(ctx, args.hours), args.hours)}\n  ${dim("ctrl-c to stop")}\n`);
+    process.stdout.write(
+      `\x1b[2J\x1b[H${scrub(render(snapshot(ctx, args.hours), args.hours))}\n  ${dim("ctrl-c to stop")}\n`,
+    );
     await new Promise((r) => setTimeout(r, 2000));
   }
 }

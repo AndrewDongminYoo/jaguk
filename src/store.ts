@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
@@ -151,12 +151,26 @@ function decode(payload: Uint8Array | null): { hunks: Hunk[] | null; content: st
 
 type Row = Record<string, unknown>;
 
+function setMode(path: string, mode: number): void {
+  try {
+    chmodSync(path, mode);
+  } catch {
+    // The file does not exist yet, or the file system has no modes. Neither is a reason to stop.
+  }
+}
+
 export class Store {
   readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
 
   constructor(file: string) {
-    if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    // The index holds prompts and code. Its directory and the file are made private before SQLite opens the file,
+    // so that the journal files it creates next to it are private too.
+    if (file !== ":memory:") {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      closeSync(openSync(file, "a", 0o600));
+      for (const path of [dirname(file), file]) setMode(path, path === file ? 0o600 : 0o700);
+    }
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA busy_timeout = 8000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
@@ -168,14 +182,7 @@ export class Store {
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       this.db.exec("COMMIT");
     }
-    // The index holds prompts and code. Keep it readable by the owner only.
-    if (file !== ":memory:") {
-      try {
-        chmodSync(file, 0o600);
-      } catch {
-        // A filesystem without modes is not a reason to stop.
-      }
-    }
+    if (file !== ":memory:") for (const suffix of ["-wal", "-shm"]) setMode(file + suffix, 0o600);
   }
 
   close(): void {

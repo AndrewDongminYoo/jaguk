@@ -1,6 +1,20 @@
 import type { Evidence } from "./replay.ts";
 import type { EditMeta, PromptRow, SessionRow, Store } from "./store.ts";
-import { LABELS, PALETTE, bar, bold, dim, fg, green, oneLine, padStart, plural, stamp, truncate } from "./term.ts";
+import {
+  LABELS,
+  PALETTE,
+  bar,
+  bold,
+  dim,
+  fg,
+  green,
+  oneLine,
+  padStart,
+  plural,
+  safe,
+  stamp,
+  truncate,
+} from "./term.ts";
 
 /** One session, and how much of the text in question it wrote. */
 export interface Author {
@@ -92,7 +106,7 @@ export class Authors {
 
 export function modelName(model: string | null | undefined): string {
   if (!model) return "";
-  return model.replace(/^claude-/, "");
+  return safe(model.replace(/^claude-/, ""));
 }
 
 export function sessionLine(a: Author): string {
@@ -101,7 +115,7 @@ export function sessionLine(a: Author): string {
   const when =
     stamp(a.firstTs) +
     (a.lastTs - a.firstTs > 60_000 ? ` → ${stamp(a.lastTs).slice(a.lastTs - a.firstTs < 86_400_000 ? 7 : 0)}` : "");
-  const parts = [agent + (model ? ` ${model}` : ""), a.sessionId.slice(0, 8), when];
+  const parts = [agent + (model ? ` ${model}` : ""), safe(a.sessionId.slice(0, 8)), when];
   return parts.join(dim(" · ")) + (a.live ? `  ${green("● live")}` : "");
 }
 
@@ -130,7 +144,7 @@ export function renderAuthor(a: Author, total: number, cols: number, options: { 
   if (a.evidence.restyled > 0) weak.push(`${a.evidence.restyled} reformatted since`);
   if (a.evidence.elsewhere > 0) weak.push(`${a.evidence.elsewhere} written in another checkout`);
   if (a.evidence.scripted > 0) weak.push(`${a.evidence.scripted} written through a script or shell command`);
-  const subs = [...a.subagents].sort((x, y) => y[1] - x[1]).map(([name, n]) => `${n} by subagent ${name}`);
+  const subs = [...a.subagents].sort((x, y) => y[1] - x[1]).map(([name, n]) => `${n} by subagent ${safe(name)}`);
   const notes = [...subs, ...weak];
   if (notes.length > 0) out.push(`      ${dim(notes.join(", "))}`);
 

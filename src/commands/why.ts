@@ -5,7 +5,23 @@ import { Authors, HISTORY_COLOUR, authorJson, renderAuthor, renderOther } from "
 import type { Context } from "../context.ts";
 import { addedLines, commitInfo, findRepo, log, repoName, show } from "../git.ts";
 import type { CommitInfo, Repo } from "../git.ts";
-import { bar, bold, columns, dim, fg, padEnd, padStart, page, plural, stamp, truncate, width } from "../term.ts";
+import {
+  bar,
+  bold,
+  columns,
+  dim,
+  fg,
+  padEnd,
+  padStart,
+  page,
+  plural,
+  print,
+  printJson,
+  safe,
+  stamp,
+  truncate,
+  width,
+} from "../term.ts";
 import type { Segment } from "../term.ts";
 
 /** Files that a tool writes. Their lines are counted, not examined. */
@@ -115,7 +131,7 @@ export async function whyCommand(ctx: Context, args: { rev: string; dir: string;
   const list = authors.list();
 
   if (args.json) {
-    process.stdout.write(`${JSON.stringify({ ...reportJson(report), sessions: list.map(authorJson) }, null, 2)}\n`);
+    printJson({ ...reportJson(report), sessions: list.map(authorJson) });
     return 0;
   }
 
@@ -123,7 +139,7 @@ export async function whyCommand(ctx: Context, args: { rev: string; dir: string;
   const out: string[] = [
     "",
     `  ${fg(220, commit.sha.slice(0, 7))}  ${bold(truncate(commit.subject, cols - 14))}`,
-    `  ${dim(`${commit.author} · ${stamp(commit.time)} · +${report.examined + report.generated} lines in ${plural(report.files.length, "file")}`)}`,
+    `  ${dim(`${safe(commit.author)} · ${stamp(commit.time)} · +${report.examined + report.generated} lines in ${plural(report.files.length, "file")}`)}`,
     "",
   ];
   for (const a of list) out.push(...renderAuthor(a, report.examined, cols));
@@ -154,7 +170,8 @@ export async function whyCommand(ctx: Context, args: { rev: string; dir: string;
       }
       detail = `${padEnd(bar(segments, 12), 12)}  ${parts.join(dim(" · "))}`;
     }
-    const path = width(f.path) > pathCols ? `…${f.path.slice(-(pathCols - 1))}` : f.path;
+    const whole = safe(f.path);
+    const path = width(whole) > pathCols ? `…${whole.slice(-(pathCols - 1))}` : whole;
     out.push(`  ${padEnd(path, pathCols)} ${fg(78, padStart(`+${f.added}`, 6))}  ${detail}`);
   }
   out.push("");
@@ -181,16 +198,14 @@ export async function logCommand(
   const list = authors.list();
 
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify({ repository: repo.top, commits: reports.map(reportJson), sessions: list.map(authorJson) }, null, 2)}\n`,
-    );
+    printJson({ repository: repo.top, commits: reports.map(reportJson), sessions: list.map(authorJson) });
     return 0;
   }
 
   const cols = columns();
   const out: string[] = [
     "",
-    `  ${bold(`${repoName(repo)} (${repo.branch})`)}  ${dim(`${plural(commits.length, "commit")} · whose lines each one added`)}`,
+    `  ${bold(safe(`${repoName(repo)} (${repo.branch})`))}  ${dim(`${plural(commits.length, "commit")} · whose lines each one added`)}`,
     "",
   ];
   for (const r of reports) {

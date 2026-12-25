@@ -2,7 +2,22 @@ import { modelName, quote } from "../authors.ts";
 import type { Context } from "../context.ts";
 import { isScratch } from "../store.ts";
 import type { PromptRow } from "../store.ts";
-import { bold, columns, dim, fg, green, padEnd, padStart, page, plural, stamp, truncate } from "../term.ts";
+import {
+  bold,
+  columns,
+  dim,
+  fg,
+  green,
+  padEnd,
+  padStart,
+  page,
+  plural,
+  print,
+  printJson,
+  safe,
+  stamp,
+  truncate,
+} from "../term.ts";
 
 interface Turn {
   prompt: PromptRow | null;
@@ -58,33 +73,27 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
   const live = ctx.liveIds.has(session.id);
 
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          session: session.id,
-          agent: session.agent,
-          model: session.model,
-          cwd: session.cwd,
-          branch: session.branch,
-          title: session.title,
-          live,
-          first: new Date(session.firstTs).toISOString(),
-          last: new Date(session.lastTs).toISOString(),
-          edits: edits.length,
-          files: paths.size,
-          added,
-          removed,
-          turns: ordered.map((t) => ({
-            at: new Date(t.first).toISOString(),
-            prompt: t.prompt?.text ?? null,
-            subagent: t.subagent,
-            files: [...t.files].map(([path, f]) => ({ path, ...f })),
-          })),
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    printJson({
+      session: session.id,
+      agent: session.agent,
+      model: session.model,
+      cwd: session.cwd,
+      branch: session.branch,
+      title: session.title,
+      live,
+      first: new Date(session.firstTs).toISOString(),
+      last: new Date(session.lastTs).toISOString(),
+      edits: edits.length,
+      files: paths.size,
+      added,
+      removed,
+      turns: ordered.map((t) => ({
+        at: new Date(t.first).toISOString(),
+        prompt: t.prompt?.text ?? null,
+        subagent: t.subagent,
+        files: [...t.files].map(([path, f]) => ({ path, ...f })),
+      })),
+    });
     return 0;
   }
 
@@ -98,14 +107,14 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
         : p;
   const out: string[] = [
     "",
-    `  ${bold(`${session.agent} ${modelName(session.model)}`.trim())} ${dim("·")} ${session.id}${live ? `  ${green("● live")}` : ""}`,
-    `  ${dim(`${session.cwd ?? "unknown directory"}${session.branch ? ` (${session.branch})` : ""}`)}`,
+    `  ${bold(`${session.agent} ${modelName(session.model)}`.trim())} ${dim("·")} ${safe(session.id)}${live ? `  ${green("● live")}` : ""}`,
+    `  ${dim(safe(`${session.cwd ?? "unknown directory"}${session.branch ? ` (${session.branch})` : ""}`))}`,
     `  ${dim(`${stamp(session.firstTs)} → ${stamp(session.lastTs)} · ${plural(edits.length, "edit")} in ${plural(paths.size, "file")} ·`)} ` +
       `${fg(78, `+${added}`)} ${fg(203, `−${removed}`)}`,
     "",
   ];
   for (const t of ordered) {
-    const who = t.subagent ? dim(`subagent ${t.subagent}  `) : "";
+    const who = t.subagent ? dim(`subagent ${safe(t.subagent)}  `) : "";
     const text = t.prompt
       ? quote(t.prompt.text, cols - 18 - (t.subagent ? t.subagent.length + 11 : 0))
       : dim("(before the first prompt on record)");

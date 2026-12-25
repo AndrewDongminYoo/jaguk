@@ -58,9 +58,46 @@ export function width(s: string): number {
   return w;
 }
 
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const REPLACEMENT = String.fromCodePoint(0xfffd);
+
+/**
+ * Makes text from a transcript, a file or a commit harmless to print.
+ * A control character could move the cursor, retitle the window or hide what follows, and a bidirectional override
+ * could show a line in an order it does not have. A tab becomes spaces, a line break a space, the rest a visible mark.
+ */
+export function safe(s: string): string {
+  return s.replace(UNSAFE, (c) => (c === "\t" ? "    " : c === "\n" ? " " : REPLACEMENT));
+}
+
+const NOT_OURS = /\x1b\[[0-9;]*m|[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+
+/**
+ * The last check before the terminal. Only line breaks and the colour codes that this program writes pass;
+ * any other control character that reached the output is replaced.
+ */
+export function scrub(text: string): string {
+  return text.replace(NOT_OURS, (m) => (m.length > 1 ? m : REPLACEMENT));
+}
+
+/** Prints text that is ready for the screen. */
+export function print(text: string): void {
+  process.stdout.write(scrub(text.endsWith("\n") ? text : `${text}\n`));
+}
+
+/** Prints a value as JSON. C1 control characters, which JSON leaves as they are, are written as escapes. */
+export function printJson(value: unknown): void {
+  const text = JSON.stringify(value, null, 2).replace(
+    /[\u007f-\u009f]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  process.stdout.write(`${text}\n`);
+}
+
 /** Cuts plain text to at most `max` columns, ending in an ellipsis when something was cut. */
-export function truncate(s: string, max: number): string {
+export function truncate(raw: string, max: number): string {
   if (max <= 0) return "";
+  const s = safe(raw);
   if (width(s) <= max) return s;
   let w = 0;
   let out = "";
@@ -85,7 +122,7 @@ export function padStart(s: string, cols: number): string {
 
 /** Collapses a prompt to one line. */
 export function oneLine(s: string): string {
-  return s.replace(/\s+/g, " ").trim();
+  return safe(s.replace(/\s+/g, " ").trim());
 }
 
 export function columns(): number {
@@ -142,14 +179,15 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 
 /** Prints through a pager when the output is taller than the terminal. */
 export async function page(text: string): Promise<void> {
+  const clean = scrub(text.endsWith("\n") ? text : `${text}\n`);
   const rows = process.stdout.rows ?? 0;
-  if (!process.stdout.isTTY || rows === 0 || text.split("\n").length <= rows - 1 || process.env.JAGUK_NO_PAGER) {
-    process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  if (!process.stdout.isTTY || rows === 0 || clean.split("\n").length <= rows || process.env.JAGUK_NO_PAGER) {
+    process.stdout.write(clean);
     return;
   }
   const { spawnSync } = await import("node:child_process");
   const pager = process.env.PAGER && process.env.PAGER.trim() !== "" ? process.env.PAGER : "less";
   const args = /(^|\/)less$/.test(pager) ? ["-RFX"] : [];
-  const r = spawnSync(pager, args, { input: text, stdio: ["pipe", "inherit", "inherit"] });
-  if (r.error) process.stdout.write(`${text}\n`);
+  const r = spawnSync(pager, args, { input: clean, stdio: ["pipe", "inherit", "inherit"] });
+  if (r.error) process.stdout.write(clean);
 }

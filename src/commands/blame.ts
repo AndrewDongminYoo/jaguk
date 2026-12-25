@@ -5,7 +5,23 @@ import { Authors, HISTORY_COLOUR, UNKNOWN_COLOUR, authorJson, quote, renderAutho
 import type { Context } from "../context.ts";
 import { repoName } from "../git.ts";
 import type { Evidence } from "../replay.ts";
-import { bold, columns, dim, fg, padEnd, padStart, page, plural, red, stamp, truncate, yellow } from "../term.ts";
+import {
+  bold,
+  columns,
+  dim,
+  fg,
+  padEnd,
+  padStart,
+  page,
+  plural,
+  print,
+  printJson,
+  red,
+  safe,
+  stamp,
+  truncate,
+  yellow,
+} from "../term.ts";
 
 /** The mark beside a line's label. A line that only moved gets none: most lines of a busy file have moved. */
 const MARK: Record<Evidence, string> = { exact: " ", shifted: " ", restyled: "≈", elsewhere: "↗", scripted: "$" };
@@ -36,7 +52,7 @@ function tally(ctx: Context, fb: FileBlame): Tally {
 
 function title(fb: FileBlame, detail: string): string {
   const where = fb.repo ? `${repoName(fb.repo)} (${fb.repo.branch})` : "not in a repository";
-  return `  ${bold(fb.rel)}  ${dim(`${detail} · ${where}`)}`;
+  return `  ${bold(safe(fb.rel))}  ${dim(`${detail} · ${safe(where)}`)}`;
 }
 
 export function unknownText(fb: FileBlame): string {
@@ -62,30 +78,24 @@ export async function blameCommand(ctx: Context, args: BlameArgs): Promise<numbe
   const shown = fb.lines.filter((l) => l.n >= from && l.n <= to);
 
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          file: fb.path,
-          repository: fb.repo?.top ?? null,
-          tracked: fb.tracked,
-          sessions: list.map(authorJson),
-          unknown,
-          history,
-          lines: shown.map((l) => ({
-            n: l.n,
-            session: l.edit?.sessionId ?? null,
-            evidence: l.evidence,
-            edited: l.edit ? new Date(l.edit.ts).toISOString() : null,
-            tool: l.edit?.tool ?? null,
-            subagent: l.edit?.sub ?? null,
-            commit: l.sha,
-            text: l.text,
-          })),
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    printJson({
+      file: fb.path,
+      repository: fb.repo?.top ?? null,
+      tracked: fb.tracked,
+      sessions: list.map(authorJson),
+      unknown,
+      history,
+      lines: shown.map((l) => ({
+        n: l.n,
+        session: l.edit?.sessionId ?? null,
+        evidence: l.evidence,
+        edited: l.edit ? new Date(l.edit.ts).toISOString() : null,
+        tool: l.edit?.tool ?? null,
+        subagent: l.edit?.sub ?? null,
+        commit: l.sha,
+        text: l.text,
+      })),
+    });
     return 0;
   }
 
@@ -120,7 +130,7 @@ export async function blameCommand(ctx: Context, args: BlameArgs): Promise<numbe
     const sha = l.sha ? dim(l.sha.slice(0, 7)) : "       ";
     if (l.sha === null) dirty = true;
     const rule = l.sha === null ? yellow("┃") : dim("│");
-    const code = l.text.replace(/\t/g, "    ");
+    const code = safe(l.text);
     out.push(
       `  ${dim(padStart(String(l.n), numWidth))} ${label} ${sha} ${rule} ${fit === Infinity ? code : truncate(code, fit)}`,
     );
@@ -154,29 +164,23 @@ export async function whoCommand(ctx: Context, args: { file: string; json: boole
   const list = authors.list();
 
   if (args.json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          file: fb.path,
-          exists: fb.exists,
-          sessions: list.map(authorJson),
-          edits: events.map((e) => ({
-            at: new Date(e.ts).toISOString(),
-            session: e.sessionId,
-            subagent: e.sub,
-            tool: e.tool,
-            kind: scripted.has(e.id) ? "scripted" : e.kind,
-            added: e.added,
-            removed: e.removed,
-            alive: alive.get(e.id) ?? 0,
-            path: e.path,
-            prompt: ctx.store.prompt(e.sourceId, e.promptSeq)?.text ?? null,
-          })),
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    printJson({
+      file: fb.path,
+      exists: fb.exists,
+      sessions: list.map(authorJson),
+      edits: events.map((e) => ({
+        at: new Date(e.ts).toISOString(),
+        session: e.sessionId,
+        subagent: e.sub,
+        tool: e.tool,
+        kind: scripted.has(e.id) ? "scripted" : e.kind,
+        added: e.added,
+        removed: e.removed,
+        alive: alive.get(e.id) ?? 0,
+        path: e.path,
+        prompt: ctx.store.prompt(e.sourceId, e.promptSeq)?.text ?? null,
+      })),
+    });
     return 0;
   }
 
@@ -189,7 +193,7 @@ export async function whoCommand(ctx: Context, args: { file: string; json: boole
       `  ${dim("No Claude Code or Codex session on this machine has a record of writing this file.")}`,
       "",
     );
-    process.stdout.write(`${out.join("\n")}\n`);
+    print(out.join("\n"));
     return 0;
   }
   out.push(

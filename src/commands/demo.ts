@@ -1,15 +1,19 @@
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildDemo } from "../demo.ts";
 import { bold, dim } from "../term.ts";
 
 export function demoCommand(dir: string | undefined): number {
-  const root = dir ? resolve(dir) : join(tmpdir(), "jaguk-demo");
-  if (root === "/" || root === process.env.HOME) {
-    process.stderr.write("jaguk: the demo replaces its directory. Give it a directory of its own.\n");
+  // Without a directory, the demo gets a new private one whose name nobody can guess.
+  const root = dir ? resolve(dir) : mkdtempSync(join(tmpdir(), "jaguk-demo-"));
+  let demo;
+  try {
+    demo = buildDemo(root);
+  } catch (e) {
+    process.stderr.write(`jaguk: ${(e as Error).message}\n`);
     return 2;
   }
-  const demo = buildDemo(root);
   const exports = Object.entries(demo.env)
     .map(([k, v]) => `${k}='${v}'`)
     .join(" \\\n         ");

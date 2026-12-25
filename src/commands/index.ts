@@ -1,7 +1,7 @@
 import { existsSync, rmSync, statSync } from "node:fs";
 import { openContext } from "../context.ts";
 import { indexFile, resolveRoots } from "../paths.ts";
-import { bold, dim, padStart, stamp } from "../term.ts";
+import { bold, dim, padStart, print, printJson, stamp } from "../term.ts";
 
 const n = (value: number): string => value.toLocaleString("en-US");
 
@@ -15,20 +15,14 @@ export function indexCommand(args: { rebuild: boolean; json: boolean }): number 
     const size = existsSync(file) ? statSync(file).size : 0;
     const stats = ctx.stats;
     if (args.json) {
-      process.stdout.write(
-        `${JSON.stringify(
-          {
-            index: file,
-            bytes: size,
-            ...counts,
-            first: span.first ? new Date(span.first).toISOString() : null,
-            last: span.last ? new Date(span.last).toISOString() : null,
-            run: stats,
-          },
-          null,
-          2,
-        )}\n`,
-      );
+      printJson({
+        index: file,
+        bytes: size,
+        ...counts,
+        first: span.first ? new Date(span.first).toISOString() : null,
+        last: span.last ? new Date(span.last).toISOString() : null,
+        run: stats,
+      });
       return 0;
     }
     const row = (label: string, value: string, note = ""): string =>
@@ -60,7 +54,7 @@ export function indexCommand(args: { rebuild: boolean; json: boolean }): number 
         "",
       );
     }
-    process.stdout.write(`${out.join("\n")}\n`);
+    print(out.join("\n"));
     return stats?.busy ? 1 : 0;
   } finally {
     ctx.store.close();
