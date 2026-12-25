@@ -1,0 +1,8 @@
+# The index holds prompts and code from private sessions. It lives in the cache directory, never here.
+/out/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+.DS_Store
+node_modules/

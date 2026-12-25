@@ -1,0 +1,12 @@
+#!/bin/sh
+# Resolve symlinks so that `ln -s .../bin/jaguk ~/.local/bin/jaguk` works.
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+root="$(cd "$(dirname "$self")/.." && pwd)"
+exec node --disable-warning=ExperimentalWarning "$root/src/cli.ts" "$@"
