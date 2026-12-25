@@ -26,7 +26,8 @@ const MAX_PROMPT = 2000;
 export function clipCommand(command: string): string {
   let writer = false;
   try {
-    writer = command.length > MAX_COMMAND && mutatorKind(command) !== null;
+    // Only as much of the line as would be kept is read.
+    writer = command.length > MAX_COMMAND && mutatorKind(command.slice(0, MAX_WRITER_COMMAND)) !== null;
   } catch {
     // A command line that cannot be read is kept short, like one that only reads.
   }

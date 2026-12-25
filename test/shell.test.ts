@@ -140,3 +140,11 @@ test("a hostile command line is read in bounded time and space", () => {
   assert.equal(mutatorKind(`${"env -i ".repeat(60)}prettier --write src/`), "formatter");
   assert.ok(performance.now() - started < 2000);
 });
+
+test("many words of the allowed size do not add up past the budget of one line", () => {
+  // One value of four thousand characters, used a thousand times.
+  const line = `A=${"a".repeat(4000)}; echo ${Array.from({ length: 1000 }, () => "$A").join(" ")} > out.txt`;
+  const total = readCommand(line, "/repo").reduce((n, s) => n + s.argv.join("").length, 0);
+  assert.ok(total < 600_000, String(total));
+  assert.deepEqual(redirectTargets(line), ["out.txt"]);
+});

@@ -157,6 +157,12 @@ const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 /** No path is longer than this. A variable's value that grows past it is not followed. */
 const MAX_EXPANDED = 4096;
 
+/** What all the words of one command line may come to after their variables are filled in. */
+const MAX_EXPANDED_TOTAL = 256 << 10;
+
+/** The command lines that are remembered may hold this many characters together. */
+const MAX_REMEMBERED = 8 << 20;
+
 /** A command line is read once. `status` and `map` ask about the same commands for many files. */
 const read = new Map<string, Map<string, Segment[]>>();
 let remembered = 0;
@@ -167,14 +173,17 @@ export function readCommand(command: string, cwd: string): Segment[] {
   const known = byCwd?.get(command);
   if (known) return known;
   const segments = parseCommand(command, cwd);
-  if (remembered >= 4000) {
+  // What is kept is counted in characters: the line, its here-document bodies, and its words.
+  const size = command.length * 2 + segments.reduce((n, s) => n + s.plain.length + s.argv.join("").length, 0);
+  if (size > MAX_REMEMBERED / 16) return segments;
+  if (remembered + size > MAX_REMEMBERED) {
     read.clear();
     remembered = 0;
     byCwd = undefined;
   }
   if (!byCwd) read.set(cwd, (byCwd = new Map()));
   byCwd.set(command, segments);
-  remembered++;
+  remembered += size;
   return segments;
 }
 
@@ -183,16 +192,25 @@ function parseCommand(command: string, cwd: string): Segment[] {
   const vars = new Map<string, string>();
   // A line such as `A=$A$A; A=$A$A; …` doubles a value with every assignment. A value that grows past any path's
   // length is left as it was written, and then it is "unknown", like any other variable that cannot be followed.
+  // The whole line also has a budget, so that many words of the allowed size cannot add up either.
+  let budget = MAX_EXPANDED_TOTAL;
   const expand = (text: string): string => {
+    if (budget <= 0 || text.length > MAX_EXPANDED) return text;
     let out = text;
     for (let depth = 0; depth < 4 && out.includes("$"); depth++) {
-      const next = out.replace(
-        /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g,
-        (all: string, name: string) => vars.get(name) ?? all,
-      );
-      if (next.length > MAX_EXPANDED) return text;
+      // The length is counted while the text is put together, so a value that is too long is never built.
+      let size = 0;
+      let over = false;
+      const next = out.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (all: string, name: string) => {
+        const value = vars.get(name) ?? all;
+        size += value.length;
+        if (size > MAX_EXPANDED) over = true;
+        return over ? "" : value;
+      });
+      if (over || next.length > MAX_EXPANDED) return text;
       out = next;
     }
+    budget -= out.length;
     return out;
   };
 
