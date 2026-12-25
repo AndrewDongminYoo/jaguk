@@ -154,14 +154,44 @@ function tokenize(line: string): Token[] {
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 
+/** No path is longer than this. A variable's value that grows past it is not followed. */
+const MAX_EXPANDED = 4096;
+
+/** A command line is read once. `status` and `map` ask about the same commands for many files. */
+const read = new Map<string, Map<string, Segment[]>>();
+let remembered = 0;
+
 /** Splits a command line into its simple commands, following `cd` and the variables that the line itself defines. */
 export function readCommand(command: string, cwd: string): Segment[] {
+  let byCwd = read.get(cwd);
+  const known = byCwd?.get(command);
+  if (known) return known;
+  const segments = parseCommand(command, cwd);
+  if (remembered >= 4000) {
+    read.clear();
+    remembered = 0;
+    byCwd = undefined;
+  }
+  if (!byCwd) read.set(cwd, (byCwd = new Map()));
+  byCwd.set(command, segments);
+  remembered++;
+  return segments;
+}
+
+function parseCommand(command: string, cwd: string): Segment[] {
   const { line, bodies } = liftHeredocs(command);
   const vars = new Map<string, string>();
+  // A line such as `A=$A$A; A=$A$A; …` doubles a value with every assignment. A value that grows past any path's
+  // length is left as it was written, and then it is "unknown", like any other variable that cannot be followed.
   const expand = (text: string): string => {
     let out = text;
     for (let depth = 0; depth < 4 && out.includes("$"); depth++) {
-      out = out.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (all: string, name: string) => vars.get(name) ?? all);
+      const next = out.replace(
+        /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g,
+        (all: string, name: string) => vars.get(name) ?? all,
+      );
+      if (next.length > MAX_EXPANDED) return text;
+      out = next;
     }
     return out;
   };

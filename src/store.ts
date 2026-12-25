@@ -306,7 +306,12 @@ export class Store {
       "INSERT INTO cmd(source_id, session_id, ts, cwd, command, kind, prompt_seq, model) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
     );
     for (const c of result.cmds) {
-      const kind = mutatorKind(c.command);
+      let kind: string | null = null;
+      try {
+        kind = mutatorKind(c.command);
+      } catch {
+        // A command line that cannot be read counts as one that only reads.
+      }
       const info = cmd.run(sourceId, c.sessionId, c.ts, c.cwd, c.command, kind, c.promptSeq, c.model);
       if (kind !== null)
         for (const name of fileNames(c.command, 60)) mention.run(name, 0, info.lastInsertRowid, sourceId);

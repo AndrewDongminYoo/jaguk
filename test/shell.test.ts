@@ -126,3 +126,17 @@ test("the page keeps text from a prompt or a path out of its markup", () => {
   assert.match(html, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
   assert.doesNotMatch(html, /innerHTML|cssText|\.setAttribute\("style"/);
 });
+
+test("a hostile command line is read in bounded time and space", () => {
+  // Each assignment doubles the value. Thirty of them would make a gigabyte.
+  const doubling = `A=aaaaaaaa; ${Array.from({ length: 40 }, () => "A=$A$A").join("; ")}; echo x > $A/out.txt`;
+  const started = performance.now();
+  const segments = readCommand(doubling, "/repo");
+  assert.ok(
+    segments.every((s) => s.argv.every((w) => w.length < 10_000) && s.redirects.every((w) => w.length < 10_000)),
+  );
+  // Words that could each start a program's name, many times over.
+  assert.equal(mutatorKind(`${"exec ".repeat(40)}-x ${"exec -y ".repeat(40)}cat notes.md`), null);
+  assert.equal(mutatorKind(`${"env -i ".repeat(60)}prettier --write src/`), "formatter");
+  assert.ok(performance.now() - started < 2000);
+});

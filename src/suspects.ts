@@ -4,7 +4,8 @@ import type { Segment } from "./shell.ts";
 import type { CmdRow, Store } from "./store.ts";
 
 /** Words that may stand before the program's name. */
-const LEAD = String.raw`^(?:(?:sudo|command|env|time|exec|nohup|npx|bunx|pnpm|yarn|dlx|fvm|rbenv|pyenv)\s+(?:exec\s+|-\S+\s+)*)*`;
+// One flat repetition: a word, or an option of such a word. Nothing in it can match the same text in two ways.
+const LEAD = String.raw`^(?:(?:sudo|command|env|time|exec|nohup|npx|bunx|pnpm|yarn|dlx|fvm|rbenv|pyenv|-\S+)\s+)*`;
 
 /**
  * Kinds of shell command that change files without leaving an Edit or Write record.

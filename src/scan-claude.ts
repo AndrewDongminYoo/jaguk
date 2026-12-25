@@ -24,7 +24,13 @@ const MAX_PROMPT = 2000;
 
 /** Keeps a command that can write files whole, because a here-document or an inline script may hold the edit itself. */
 export function clipCommand(command: string): string {
-  const limit = command.length > MAX_COMMAND && mutatorKind(command) !== null ? MAX_WRITER_COMMAND : MAX_COMMAND;
+  let writer = false;
+  try {
+    writer = command.length > MAX_COMMAND && mutatorKind(command) !== null;
+  } catch {
+    // A command line that cannot be read is kept short, like one that only reads.
+  }
+  const limit = writer ? MAX_WRITER_COMMAND : MAX_COMMAND;
   return command.length > limit ? command.slice(0, limit) : command;
 }
 
