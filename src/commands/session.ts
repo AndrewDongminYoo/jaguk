@@ -16,6 +16,7 @@ import {
   printJson,
   safe,
   stamp,
+  tilde,
   truncate,
 } from "../term.ts";
 
@@ -108,7 +109,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
   const out: string[] = [
     "",
     `  ${bold(`${session.agent} ${modelName(session.model)}`.trim())} ${dim("·")} ${safe(session.id)}${live ? `  ${green("● live")}` : ""}`,
-    `  ${dim(safe(`${session.cwd ?? "unknown directory"}${session.branch ? ` (${session.branch})` : ""}`))}`,
+    `  ${dim(safe(`${session.cwd ? tilde(session.cwd) : "unknown directory"}${session.branch ? ` (${session.branch})` : ""}`))}`,
     `  ${dim(`${stamp(session.firstTs)} → ${stamp(session.lastTs)} · ${plural(edits.length, "edit")} in ${plural(paths.size, "file")} ·`)} ` +
       `${fg(78, `+${added}`)} ${fg(203, `−${removed}`)}`,
     "",

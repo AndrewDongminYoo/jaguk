@@ -95,7 +95,8 @@ function parse(argv: string[]): Args {
   if (args.command === "") {
     // `jaguk <file>` blames the file; `jaguk <dir>` and plain `jaguk` report the repository.
     const first = args.positional[0];
-    args.command = first !== undefined && existsSync(first) && statSync(first).isFile() ? "blame" : "status";
+    if (first !== undefined && !existsSync(first)) throw new Error(`${first} is not a command, a file or a directory`);
+    args.command = first !== undefined && statSync(first).isFile() ? "blame" : "status";
   }
   return args;
 }

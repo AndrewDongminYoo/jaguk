@@ -353,14 +353,23 @@ const MARKER = ".jaguk-demo";
  */
 export function buildDemo(root: string, now = Date.now()): Demo {
   if (existsSync(root)) {
-    if (!lstatSync(root).isDirectory()) throw new Error(`${root} is not a directory`);
-    if (readdirSync(root).length > 0 && !existsSync(join(root, MARKER))) {
+    // `lstat` does not follow a link, so a link to a directory is refused.
+    const st = lstatSync(root);
+    if (!st.isDirectory()) throw new Error(`${root} is not a directory`);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`${root} belongs to another user`);
+    }
+    const names = readdirSync(root);
+    if (names.length > 0 && !names.includes(MARKER)) {
       throw new Error(`${root} is not empty and was not made by \`jaguk demo\`. It is left as it is.`);
     }
-    rmSync(root, { recursive: true, force: true });
+    // The directory itself stays, so that nothing can be put in its place between the check and the build.
+    for (const name of names) rmSync(join(root, name), { recursive: true, force: true });
+  } else {
+    mkdirSync(dirname(root), { recursive: true });
+    mkdirSync(root, { mode: 0o700 });
   }
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  writeFileSync(join(root, MARKER), "");
+  writeFileSync(join(root, MARKER), "", { flag: "wx" });
   const repo = join(root, "tea-timer");
   const worktree = join(root, "tea-timer-worktrees", "chime");
   const claude = join(root, "claude");

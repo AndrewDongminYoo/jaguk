@@ -173,6 +173,12 @@ export function bar(segments: Segment[], cells: number): string {
   return live.map((s, i) => fg(s.colour, "█".repeat(sizes[i]!))).join("");
 }
 
+/** A path with the home directory written as `~`. */
+export function tilde(path: string): string {
+  const home = process.env.HOME ?? "";
+  return home !== "" && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
+}
+
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }

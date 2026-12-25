@@ -209,7 +209,15 @@ function render(snap: Snapshot, hours: number): string {
 
   if (trouble > 0) out.push("");
   for (const g of snap.shared) {
-    const where = safe(g.where.startsWith(home) ? `~${g.where.slice(home.length)}` : g.where);
+    // A repository is named as it is in the rows above. A plain directory is shown from the home directory.
+    const repo = g.rows[0]!.repo;
+    const where = safe(
+      repo
+        ? `${repoName(repo)} (${repo.branch})`
+        : g.where.startsWith(home)
+          ? `~${g.where.slice(home.length)}`
+          : g.where,
+    );
     out.push(
       `  ${yellow("⚠")} ${g.rows.map((r) => bold(fg(r.colour, r.label))).join(dim(" and "))} ${dim("share one working tree:")} ${where}`,
     );
