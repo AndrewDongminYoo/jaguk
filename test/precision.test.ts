@@ -1,0 +1,487 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { blameFile } from "../src/attribute.ts";
+import { addedLines, findRepo, status } from "../src/git.ts";
+import { updateIndex } from "../src/indexer.ts";
+import { makeHunks, parseUnifiedDiff, splitLines } from "../src/patch.ts";
+import { replay } from "../src/replay.ts";
+import type { ReplayEvent } from "../src/replay.ts";
+import { scanClaude } from "../src/scan-claude.ts";
+import { Store } from "../src/store.ts";
+import { mutatorKind, mutatorKinds, redirectTargets } from "../src/suspects.ts";
+import { emptyState } from "../src/types.ts";
+import type { CmdRec, EditRec } from "../src/types.ts";
+
+/**
+ * A wrong author is worse than no author.
+ * Each test here is a case where a session was once named for a line that it did not write.
+ */
+const root = realpathSync(mkdtempSync(join(tmpdir(), "jaguk-precision-")));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const T0 = Date.parse("2026-03-01T10:00:00Z");
+const minute = (n: number): number => T0 + n * 60_000;
+let sources = 0;
+
+function git(cwd: string, args: string[]): void {
+  const r = spawnSync(
+    "git",
+    [
+      "-C",
+      cwd,
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      ...args,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+}
+
+/** A directory with a file in it, the file written `at` minutes after the start. With `repo`, the directory is a git repository. */
+function project(name: string, file: string, content: string, options: { repo?: boolean; at?: number } = {}): string {
+  const dir = join(root, name);
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  if (options.repo) git(dir, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(dir, file), content);
+  const when = new Date(minute(options.at ?? 60));
+  utimesSync(join(dir, file), when, when);
+  return dir;
+}
+
+function record(
+  store: Store,
+  session: string,
+  records: { cmds?: Array<Partial<CmdRec>>; edits?: Array<Partial<EditRec>> },
+): void {
+  const cmds: CmdRec[] = (records.cmds ?? []).map((c) => ({
+    sessionId: session,
+    ts: T0,
+    cwd: "",
+    command: "",
+    promptSeq: 0,
+    model: null,
+    ...c,
+  }));
+  const edits: EditRec[] = (records.edits ?? []).map((e) => ({
+    sessionId: session,
+    sub: null,
+    ts: T0,
+    path: "",
+    kind: "create",
+    tool: "Write",
+    promptSeq: 0,
+    model: null,
+    added: 0,
+    removed: 0,
+    hunks: null,
+    content: null,
+    ...e,
+  }));
+  store.transaction(() =>
+    store.apply(
+      `/t/${++sources}.jsonl`,
+      "claude",
+      1,
+      1,
+      { offset: 1, state: emptyState(), sessions: [], prompts: [], edits, cmds },
+      undefined,
+    ),
+  );
+}
+
+const authors = (store: Store, path: string): Array<string | null> =>
+  blameFile(store, path).lines.map((l) => l.edit?.sessionId ?? null);
+
+test("a `>` inside quotes or inside an arrow is not a redirect", () => {
+  assert.equal(mutatorKind('rg -n "export const done = items.filter((x) => x.done);" src/list.ts'), null);
+  assert.equal(mutatorKind("rg 'a -> b' src/ | wc -l"), null);
+  assert.equal(mutatorKind('test "$n" >= 3'), null);
+  assert.deepEqual(redirectTargets('grep -n "a > b" src/a.ts > /tmp/out.txt 2>&1'), ["/tmp/out.txt"]);
+  assert.deepEqual(redirectTargets('cat >> "$DIR/notes.md" <<EOF\nx > y\nEOF'), ["$DIR/notes.md"]);
+  assert.deepEqual(redirectTargets("npm test > /dev/null 2>&1"), []);
+  // One line often chains several commands, and each kind counts.
+  assert.deepEqual(mutatorKinds("python3 /tmp/s/fix.py && npx prettier --write src/ && git status"), [
+    "formatter",
+    "script",
+  ]);
+});
+
+test("a command that only reads or searches a file is not credited with its lines", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("reader", "timer.ts", `${line}\n`);
+  const file = join(dir, "timer.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "reader", {
+      cmds: [
+        { ts: minute(1), cwd: dir, command: `python3 -c "print(open('${file}').read().count('${line}'))"` },
+        { ts: minute(2), cwd: dir, command: `grep -n "${line}" ${file} > ${dir}/out.txt` },
+        { ts: minute(3), cwd: dir, command: `rg -n "${line}" timer.ts` },
+      ],
+    });
+    assert.deepEqual(authors(store, file), [null]);
+    // The same text, written into the file by a here-document, is credited.
+    record(store, "writer", { cmds: [{ ts: minute(4), cwd: dir, command: `cat > timer.ts <<'EOF'\n${line}\nEOF` }] });
+    assert.deepEqual(authors(store, file), ["writer"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a scratch note that quotes a file wrote nothing, and a scratch script counts once it was run", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("noted", "timer.ts", `${line}\n`);
+  const file = join(dir, "timer.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "note-taker", {
+      edits: [
+        {
+          ts: minute(1),
+          path: "/private/tmp/claude-1/s/1/scratchpad/review-notes.md",
+          content: `timer.ts has this line:\n${line}\n`,
+        },
+      ],
+    });
+    assert.deepEqual(authors(store, file), [null]);
+
+    record(store, "patcher", {
+      edits: [
+        {
+          ts: minute(2),
+          path: "/private/tmp/claude-1/s/2/scratchpad/fix.py",
+          content: `p = '${file}'\nopen(p, 'w').write("${line}\\n")\n`,
+        },
+      ],
+    });
+    // Written, and not run yet.
+    assert.deepEqual(authors(store, file), [null]);
+    record(store, "patcher", {
+      cmds: [{ ts: minute(3), cwd: "/somewhere/else", command: "python3 /private/tmp/claude-1/s/2/scratchpad/fix.py" }],
+    });
+    assert.deepEqual(authors(store, file), ["patcher"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a session in a directory whose name only starts like the repository is another project", () => {
+  const content = '{\n  "name": "api",\n  "version": "1.0.0",\n  "private": true\n}\n';
+  const dir = project("api", "package.json", content, { repo: true });
+  const file = join(dir, "package.json");
+  const heredoc =
+    'cat > package.json <<\'EOF\'\n{\n  "name": "api-docs",\n  "version": "1.0.0",\n  "private": true\n}\nEOF';
+  const store = new Store(":memory:");
+  try {
+    record(store, "docs", { cmds: [{ ts: minute(1), cwd: join(root, "api-docs"), command: heredoc }] });
+    assert.deepEqual(authors(store, file), [null, null, null, null, null]);
+    // The same command, run in a worktree of this repository, is credited: all but the line that differs.
+    record(store, "tree", { cmds: [{ ts: minute(2), cwd: join(root, "api-worktrees", "fix"), command: heredoc }] });
+    // The name line differs, and the "{" above it has no credited neighbour, so both stay open.
+    assert.deepEqual(authors(store, file), [null, null, "tree", "tree", "tree"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a removed directory counts as a worktree only where worktrees are put", () => {
+  const content =
+    "import { run } from './run';\nconst options = parse(process.argv);\nrun(options);\nexport default run;\n";
+  const dir = project("app", "src/index.ts", content, { repo: true });
+  const file = join(dir, "src/index.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "legacy", {
+      edits: [{ ts: minute(1), path: join(root, "app-legacy-2019", "src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, file), [null, null, null, null]);
+    record(store, "tree", {
+      edits: [{ ts: minute(2), path: join(root, "app-worktrees", "feature", "src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, file), ["tree", "tree", "tree", "tree"]);
+    assert.deepEqual(
+      blameFile(store, file).lines.map((l) => l.evidence),
+      ["elsewhere", "elsewhere", "elsewhere", "elsewhere"],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("a file of the same name in a worktree must be mostly this file to count", () => {
+  const dir = project(
+    "mix",
+    "src/index.ts",
+    "const a = first();\nconst b = second();\nconst c = third();\nexport { a, b, c };\n",
+    { repo: true },
+  );
+  const file = join(dir, "src/index.ts");
+  const store = new Store(":memory:");
+  try {
+    // Twelve lines were written over there, and one of them is here.
+    const other = [
+      "const a = first();",
+      ...Array.from({ length: 11 }, (_, i) => `const other${i} = something(${i});`),
+    ].join("\n");
+    record(store, "tree", {
+      edits: [{ ts: minute(1), path: join(dir, ".claude/worktrees/x/src/index.ts"), content: `${other}\n` }],
+    });
+    assert.deepEqual(authors(store, file), [null, null, null, null]);
+  } finally {
+    store.close();
+  }
+});
+
+test("an edit here is not outranked by a newer edit in another checkout", () => {
+  const content = "one();\ntwo();\nthree();\nfour();\nfive();\n";
+  const dir = project("owned", "src/index.ts", content, { repo: true });
+  const file = join(dir, "src/index.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "owner", { edits: [{ ts: minute(1), path: file, content }] });
+    record(store, "tree", {
+      edits: [{ ts: minute(2), path: join(dir, ".worktrees/x/src/index.ts"), content: "one();\ntwo();\nthree();\n" }],
+    });
+    const fb = blameFile(store, file);
+    assert.deepEqual(
+      fb.lines.map((l) => [l.edit?.sessionId, l.evidence]),
+      Array.from({ length: 5 }, () => ["owner", "exact"]),
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("a path through a symbolic link gets the same answer as the resolved path", () => {
+  const content = "alpha();\nbeta();\n";
+  const dir = project("linked", "src/a.ts", content, { repo: true });
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "add a"]);
+  symlinkSync(dir, join(root, "link"));
+  const store = new Store(":memory:");
+  try {
+    record(store, "tree", { edits: [{ ts: minute(1), path: join(dir, ".worktrees/x/src/a.ts"), content }] });
+    const direct = blameFile(store, join(dir, "src/a.ts"));
+    const through = blameFile(store, join(root, "link", "src/a.ts"));
+    assert.equal(through.tracked, true);
+    assert.deepEqual(
+      through.lines.map((l) => [l.edit?.sessionId, l.evidence, l.sha]),
+      direct.lines.map((l) => [l.edit?.sessionId, l.evidence, l.sha]),
+    );
+    assert.deepEqual(
+      through.lines.map((l) => l.edit?.sessionId),
+      ["tree", "tree"],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("a changed line does not keep its author because its punctuation fell away", () => {
+  const before = splitLines("a();\nb();\nc();\nd();\ne();\nf();\n");
+  const wrote = splitLines("a();\nb();\nc();\nconst delay = wait(1, 0);\nd();\ne();\nf();\n");
+  const edit: ReplayEvent = { id: 1, kind: "update", hunks: makeHunks(before, wrote), content: null, foreign: false };
+  const now = splitLines("a();\nb();\nc();\nconst delay = wait(10);\nd();\ne();\nf();\n");
+  assert.deepEqual(
+    replay(now, [edit]).map((c) => c?.edit ?? null),
+    [null, null, null, null, null, null, null],
+  );
+  // Spacing and a trailing comma are a formatter's business, and keep the author.
+  const tidy = splitLines("a();\nb();\nc();\nconst delay = wait( 1,0 );\nd();\ne();\nf();\n");
+  assert.deepEqual(
+    replay(tidy, [edit]).map((c) => c?.evidence ?? null),
+    [null, null, null, "restyled", null, null, null],
+  );
+});
+
+test("a short line typed by hand is not given to an edit whose own short line is gone", () => {
+  const before = splitLines("start();\nmiddle();\nend();\n");
+  const wrote = splitLines("start();\nif (ready) {\n  go();\n  }\nmiddle();\nend();\n");
+  const edit: ReplayEvent = { id: 1, kind: "update", hunks: makeHunks(before, wrote), content: null, foreign: false };
+  // The block was rewritten by hand. Only a "}" with other spacing is left where the edit's "  }" was.
+  const now = splitLines("start();\nwhile (waiting) {\n  poll();\n}\nmiddle();\nend();\n");
+  assert.deepEqual(
+    replay(now, [edit]).map((c) => c?.edit ?? null),
+    [null, null, null, null, null, null],
+  );
+});
+
+test("a diff with CRLF line ends matches a file with CRLF line ends", () => {
+  const hunks = parseUnifiedDiff("@@ -1,2 +1,3 @@\r\n {\r\n+  x();\r\n }\r\n");
+  assert.deepEqual(hunks, [{ oldStart: 1, newStart: 1, lines: [" {", "+  x();", " }"] }]);
+  const credit = replay(splitLines("{\r\n  x();\r\n}\r\n"), [
+    { id: 1, kind: "update", hunks, content: null, foreign: false },
+  ]);
+  assert.deepEqual(
+    credit.map((c) => c?.evidence ?? null),
+    [null, "exact", null],
+  );
+});
+
+test("git output with a space in a name, and an added line that starts with ++, is read right", () => {
+  const dir = project("names", "my file.txt", "one\ntwo\n", { repo: true });
+  writeFileSync(join(dir, "plain.txt"), `${Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n")}\n`);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "first"]);
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  lines.splice(2, 0, "++ v1;");
+  lines.push("the last line");
+  writeFileSync(join(dir, "plain.txt"), `${lines.join("\n")}\n`);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "second"]);
+  const repo = findRepo(dir)!;
+  assert.deepEqual([...addedLines(repo, "HEAD~1").keys()].sort(), ["my file.txt", "plain.txt"]);
+  assert.deepEqual(addedLines(repo, "HEAD").get("plain.txt"), [3, 32]);
+
+  // A rename that only the working tree knows is one entry, not two.
+  spawnSync("mv", [join(dir, "plain.txt"), join(dir, "moved.txt")]);
+  git(dir, ["add", "-N", "moved.txt"]);
+  const entries = status(repo).map((e) => e.path);
+  assert.equal(entries.includes("moved.txt"), true);
+  assert.equal(
+    entries.every((p) => ["moved.txt", "plain.txt"].includes(p)),
+    true,
+    entries.join(","),
+  );
+});
+
+test("an edit has its model without a Bash call before it, and one record without a time does not stop the index", () => {
+  const home = join(root, "home");
+  const dir = join(home, "claude", "projects", "-p");
+  mkdirSync(dir, { recursive: true });
+  const base = (ts: string | undefined): object => ({
+    sessionId: "s1",
+    ...(ts ? { timestamp: ts } : {}),
+    cwd: "/w",
+    gitBranch: "main",
+  });
+  const result = (ts: string | undefined, path: string): string =>
+    JSON.stringify({
+      ...base(ts),
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] },
+      toolUseResult: { type: "create", filePath: path, content: "x\n", structuredPatch: [] },
+    });
+  const assistant = (ts: string, content: object[]): string =>
+    // The real order of keys: the message, with its model, comes first, and the time comes last.
+    JSON.stringify({
+      parentUuid: "p",
+      isSidechain: false,
+      message: { model: "claude-test-9", role: "assistant", content },
+      type: "assistant",
+      ...base(ts),
+    });
+  const file = join(dir, "s1.jsonl");
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ ...base("2026-01-01T00:00:00Z"), type: "user", message: { role: "user", content: "go" } }),
+      assistant("2026-01-01T00:00:01Z", [{ type: "tool_use", id: "t", name: "Edit", input: { file_path: "/w/a.ts" } }]),
+      result("2026-01-01T00:00:02Z", "/w/a.ts"),
+      result(undefined, "/w/no-time.ts"),
+      assistant("2026-01-01T00:09:00Z", [{ type: "text", text: "done" }]),
+    ].join("\n") + "\n",
+  );
+  const r = scanClaude(file, 0, null, null);
+  assert.deepEqual(
+    r.edits.map((e) => [e.path, e.model]),
+    [["/w/a.ts", "claude-test-9"]],
+  );
+  assert.equal(r.sessions[0]!.model, "claude-test-9");
+  assert.equal(r.sessions[0]!.lastTs, Date.parse("2026-01-01T00:09:00Z"));
+
+  const roots = { claude: join(home, "claude"), codex: join(home, "codex"), cache: join(home, "cache") };
+  const store = new Store(":memory:");
+  try {
+    const stats = updateIndex(store, roots);
+    assert.deepEqual([stats.scanned, stats.edits, stats.busy], [1, 1, false]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a patch script made by a here-document, or written in the same turn that runs it, counts once it ran", () => {
+  const line = "export const STEEP_SECONDS = 180;";
+  const scratch = "/private/tmp/claude-1/s/9/scratchpad";
+  const store = new Store(":memory:");
+  try {
+    // The script is made with `cat >`, so its text is in a command, and a later command runs it.
+    const one = project("heredoc", "tea.ts", `${line}\n`);
+    const make = `cat > ${scratch}/steep.py <<'PY'\nopen('${join(one, "tea.ts")}', 'w').write("${line}\\n")\nPY`;
+    record(store, "maker", { cmds: [{ ts: minute(1), cwd: "/elsewhere", command: make }] });
+    assert.deepEqual(authors(store, join(one, "tea.ts")), [null]);
+    record(store, "maker", { cmds: [{ ts: minute(2), cwd: "/elsewhere", command: `python3 ${scratch}/steep.py` }] });
+    assert.deepEqual(authors(store, join(one, "tea.ts")), ["maker"]);
+
+    // One turn asks for the write and for the run. The run is stamped a second before the write finishes.
+    const two = project("same-turn", "tea.ts", `${line}\n`);
+    record(store, "turn", {
+      edits: [
+        {
+          ts: minute(5),
+          path: `${scratch}/turn.py`,
+          content: `open('${join(two, "tea.ts")}', 'w').write("${line}\\n")\n`,
+        },
+      ],
+      cmds: [{ ts: minute(5) - 1000, cwd: "/elsewhere", command: `python3 ${scratch}/turn.py && echo done` }],
+    });
+    assert.deepEqual(authors(store, join(two, "tea.ts")), ["turn"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a short line with other spacing keeps its author only between lines that also match", () => {
+  const create: ReplayEvent = {
+    id: 1,
+    kind: "create",
+    hunks: null,
+    content: "if (a) {\n  one();\n  }\nend();\n",
+    foreign: false,
+  };
+  // The block was rewritten by hand: the "}" is where it was, with other spacing, and its neighbour above is new.
+  const rewritten = splitLines("while (b) {\n  two();\n}\nend();\n");
+  assert.deepEqual(
+    replay(rewritten, [create]).map((c) => c?.edit ?? null),
+    [null, null, null, 1],
+  );
+  // A formatter moved the same "}" and left its neighbours: it is still the written line.
+  const formatted = splitLines("if (a) {\n  one();\n}\nend();\n");
+  assert.deepEqual(
+    replay(formatted, [create]).map((c) => c?.evidence ?? null),
+    ["exact", "exact", "restyled", "exact"],
+  );
+});
+
+test("a command that named a script long before the script existed did not run it", () => {
+  const line = "export const STEEP_SECONDS = 180;";
+  const scratch = "/private/tmp/claude-1/s/8/scratchpad";
+  const dir = project("too-early", "tea.ts", `${line}\n`);
+  const store = new Store(":memory:");
+  try {
+    record(store, "early", {
+      cmds: [{ ts: minute(1), cwd: "/elsewhere", command: `python3 ${scratch}/later.py` }],
+      edits: [
+        {
+          ts: minute(20),
+          path: `${scratch}/later.py`,
+          content: `open('${join(dir, "tea.ts")}', 'w').write("${line}\\n")\n`,
+        },
+      ],
+    });
+    assert.deepEqual(authors(store, join(dir, "tea.ts")), [null]);
+  } finally {
+    store.close();
+  }
+});

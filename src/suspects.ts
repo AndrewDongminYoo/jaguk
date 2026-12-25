@@ -18,16 +18,71 @@ const MUTATORS: Array<[string, RegExp]> = [
   ["in-place edit", /\b(sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*p[a-zA-Z]*i|awk\s+-i|patch\s+-p|truncate)\b/],
   ["file move", /(^|[\s;&|(])(mv|cp|rm|ln|touch|rsync|install|unzip|tar)\s/],
   ["script", /(^|[\s;&|(])(python3?|node|bun|ruby|deno|tsx|osascript)\s/],
-  ["redirect", /(^|[^0-9&>])>>?\s*[^&\s>|]/],
 ];
 
-/** The way a command could have changed a file, or null when it only reads. */
+/** The part of a command line before its first here-document. The body of a here-document is data. */
+const headOf = (command: string): string => command.split(/<<-?\s*['"]?\w+/)[0]!;
+
+/**
+ * The files that a command line redirects its output into.
+ * A `>` inside quotes is text, as in `rg "a => b"`, and so is one that belongs to `=>`, `->` or `>=`.
+ * `/dev/null` and a file descriptor are not files.
+ */
+export function redirectTargets(command: string): string[] {
+  const head = headOf(command);
+  const targets: string[] = [];
+  let quote = "";
+  for (let i = 0; i < head.length; i++) {
+    const c = head[i]!;
+    if (quote !== "") {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"') i++;
+      continue;
+    }
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c !== ">") continue;
+    const before = head[i - 1] ?? "";
+    if (before === "=" || before === "-" || before === "<") continue;
+    let j = i + 1;
+    if (head[j] === ">") j++;
+    if (head[j] === "=" || head[j] === "&" || head[j] === "(") continue;
+    while (head[j] === " ") j++;
+    // The target is one word. Quotes around it, or around a part of it, are not part of the name.
+    let word = "";
+    let inside = "";
+    for (; j < head.length; j++) {
+      const d = head[j]!;
+      if (inside !== "") {
+        if (d === inside) inside = "";
+        else word += d;
+      } else if (d === '"' || d === "'") inside = d;
+      else if (/[\s;&|<>()]/.test(d)) break;
+      else word += d;
+    }
+    i = j - 1;
+    if (word !== "" && word !== "/dev/null") targets.push(word);
+  }
+  return targets;
+}
+
+/** Every way a command line could have changed a file. One line often chains several commands. */
+export function mutatorKinds(command: string): string[] {
+  const head = headOf(command);
+  const kinds = MUTATORS.filter(([, pattern]) => pattern.test(head)).map(([kind]) => kind);
+  if (redirectTargets(command).length > 0) kinds.push("redirect");
+  return kinds;
+}
+
+/** The first way a command could have changed a file, or null when it only reads. */
 export function mutatorKind(command: string): string | null {
-  // The body of a here-document is data for the command, and discarded output writes no file.
-  const head = command.split(/<<-?\s*['"]?\w+/)[0]!;
-  const stripped = head.replace(/\d?>\s*&\d/g, "").replace(/\d?>>?\s*\/dev\/null/g, "");
-  for (const [kind, pattern] of MUTATORS) if (pattern.test(stripped)) return kind;
-  return null;
+  return mutatorKinds(command)[0] ?? null;
 }
 
 /** The statement of a long command line that names the file, or failing that, the one that can write. */

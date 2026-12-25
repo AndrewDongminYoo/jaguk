@@ -8,6 +8,8 @@ const N_BASH = Buffer.from('"name":"Bash"');
 const N_USER = Buffer.from('"type":"user"');
 const N_RESULT = Buffer.from('"toolUseResult"');
 const N_TITLE = Buffer.from('-title"');
+const N_MODEL = Buffer.from('"message":{"model":"');
+const N_TIME = Buffer.from('"timestamp":"');
 
 const MAX_PROMPT = 2000;
 
@@ -95,13 +97,43 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
     return s;
   };
 
+  /**
+   * Reads the model and the time of an assistant line that is not worth parsing.
+   * Such a line starts with its model, and ends with its time. Without this, an edit that no Bash call came before
+   * would have no model, and a session that ended in plain text would seem to end early.
+   */
+  const noteAssistant = (line: Buffer): void => {
+    const at = line.subarray(0, 200).indexOf(N_MODEL);
+    if (at < 0) return;
+    const start = at + N_MODEL.length;
+    const end = line.indexOf(34, start);
+    if (end < 0 || end - start > 80) return;
+    const model = line.toString("utf8", start, end);
+    if (model === "<synthetic>") return;
+    state.model = model;
+    const s = state.sessionId === null ? undefined : sessions.get(state.sessionId);
+    if (!s) return;
+    if (sub === null) s.model = model;
+    const tail = line.subarray(Math.max(0, line.length - 1200));
+    const stamp = tail.lastIndexOf(N_TIME);
+    if (stamp < 0) return;
+    const from = stamp + N_TIME.length;
+    const to = tail.indexOf(34, from);
+    if (to < 0 || to - from > 40) return;
+    const ts = Date.parse(tail.toString("utf8", from, to));
+    if (!Number.isNaN(ts) && ts > s.lastTs) s.lastTs = ts;
+  };
+
   const onLine = (line: Buffer): void => {
     const wanted =
       line.indexOf(N_PATCH) !== -1 ||
       line.indexOf(N_BASH) !== -1 ||
       (line.indexOf(N_USER) !== -1 && line.indexOf(N_RESULT) === -1) ||
       line.subarray(0, 48).indexOf(N_TITLE) !== -1;
-    if (!wanted) return;
+    if (!wanted) {
+      noteAssistant(line);
+      return;
+    }
     let o: Record<string, unknown>;
     try {
       o = JSON.parse(line.toString("utf8")) as Record<string, unknown>;
@@ -131,6 +163,8 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
       }
       if (copied || !message || !Array.isArray(message.content) || !s) return;
       const ts = Date.parse(String(o.timestamp));
+      // A record without a time cannot be placed. One such record must not stop the index.
+      if (Number.isNaN(ts)) return;
       for (const block of message.content as Array<Record<string, unknown>>) {
         if (block?.type !== "tool_use" || block.name !== "Bash") continue;
         const command = (block.input as { command?: unknown } | undefined)?.command;
@@ -151,6 +185,7 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
     const s = touch(o);
     if (!s) return;
     const ts = Date.parse(String(o.timestamp));
+    if (Number.isNaN(ts)) return;
     const result = o.toolUseResult;
 
     if (result === undefined || result === null) {
@@ -194,7 +229,9 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
     let removed = 0;
     for (const h of r.structuredPatch as Array<Record<string, unknown>>) {
       if (!h || !Array.isArray(h.lines)) continue;
-      const lines = (h.lines as unknown[]).filter((l): l is string => typeof l === "string" && !l.startsWith("\\"));
+      const lines = (h.lines as unknown[])
+        .filter((l): l is string => typeof l === "string" && !l.startsWith("\\"))
+        .map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
       for (const l of lines) {
         if (l.startsWith("+")) added++;
         else if (l.startsWith("-")) removed++;

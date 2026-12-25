@@ -7,7 +7,9 @@ const HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 export function parseUnifiedDiff(diff: string): Hunk[] {
   const hunks: Hunk[] = [];
   let current: Hunk | null = null;
-  for (const line of diff.split("\n")) {
+  for (const raw of diff.split("\n")) {
+    // A file with CRLF line ends has them in its diff too. `splitLines` drops them from the file, so drop them here.
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const header = HEADER.exec(line);
     if (header) {
       current = { oldStart: Number(header[1]), newStart: Number(header[3]), lines: [] };

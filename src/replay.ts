@@ -27,11 +27,14 @@ export interface ReplayEvent {
   foreign: boolean;
 }
 
+const TOKEN = /[\p{L}\p{N}_$]+|[^\s\p{L}\p{N}_$,;()'"`]/gu;
+
 /**
  * What is left of a line when a formatter's choices are taken out: whitespace, quote style, trailing commas,
  * optional parentheses and semicolons. Two lines with the same remainder say the same thing.
+ * The words stay apart, so that `wait(1, 0)` and `wait(10)` do not become the same text.
  */
-const norm = (s: string): string => s.replace(/[\s,;()'"`]+/g, "");
+export const norm = (s: string): string => (s.match(TOKEN) ?? []).join(" ");
 
 /** Joined text shorter than this is too little to recognise a re-wrapped line by. */
 const REFLOW = 8;
@@ -82,28 +85,51 @@ export function replay(current: readonly string[], newestFirst: readonly ReplayE
       const [i1, k1] = bounds[b - 1]!;
       const [i2, k2] = bounds[b]!;
       if (i2 - i1 < 2 || k2 - k1 < 2) continue;
-      let wrote = "";
+      const wrote: string[] = [];
       let all = true;
       for (let i = i1 + 1; i < i2; i++) {
         if (!isPlus(i)) all = false;
-        wrote += norm(written[i]!);
+        wrote.push(norm(written[i]!));
       }
-      if (!all || wrote.length < REFLOW) continue;
-      let found = "";
-      for (let k = k1 + 1; k < k2; k++) found += norm(texts[base + k]!);
-      if (wrote !== found) continue;
+      const text = wrote.filter((w) => w !== "").join(" ");
+      if (!all || text.length < REFLOW) continue;
+      const found: string[] = [];
+      for (let k = k1 + 1; k < k2; k++) found.push(norm(texts[base + k]!));
+      if (text !== found.filter((w) => w !== "").join(" ")) continue;
       for (let k = k1 + 1; k < k2; k++) out.add(base + k);
     }
     return out;
   };
 
+  /**
+   * Whether a line whose form changed still counts as the written line.
+   * A distinctive line does. A short one, such as "}" with other spacing, does only between two neighbours
+   * that both match the lines next to it, because a short line typed by hand looks the same.
+   */
+  const holds = (written: string, i: number, k: number, paired: Map<number, number>, count: number): boolean => {
+    if (norm(written).length >= DISTINCT) return true;
+    const before = i === 0 || paired.get(i - 1) === k - 1;
+    const after = i === count - 1 || paired.get(i + 1) === k + 1;
+    return before && after;
+  };
+
   const undoCreate = (event: ReplayEvent): void => {
     const lines = splitLines(event.content ?? "");
     const pairs = lcsPairs(lines.map(norm), texts.map(norm));
+    if (event.foreign) {
+      // A file of the same name in another directory shares a few lines with almost any file.
+      // It counts as this file only when most of what was written there is here.
+      const telling = (l: string): boolean => norm(l).length >= DISTINCT;
+      const wrote = lines.filter(telling).length;
+      const here = pairs.filter(([i]) => telling(lines[i]!)).length;
+      if (wrote === 0 || here < Math.min(3, wrote) || here * 2 < wrote) return;
+    }
     const gone = reflowed(lines, () => true, pairs, 0, [lines.length, texts.length]);
     for (const k of gone) give(k, event, "restyled");
+    const paired = new Map(pairs);
     for (const [i, k] of pairs) {
       const same = lines[i] === texts[k];
+      if (!same && !holds(lines[i]!, i, k, paired, lines.length)) continue;
       give(k, event, same ? (i === k ? "exact" : "shifted") : "restyled");
       gone.add(k);
     }
@@ -208,6 +234,8 @@ export function replay(current: readonly string[], newestFirst: readonly ReplayE
     }
     if (lo < 0) return;
 
+    const matched = new Map<number, number>();
+    for (let i = 0; i < m; i++) if (match[i]! >= 0) matched.set(i, match[i]!);
     const outTexts: string[] = [];
     const outCurs: number[] = [];
     let sp = lo;
@@ -234,7 +262,11 @@ export function replay(current: readonly string[], newestFirst: readonly ReplayE
         outCurs.push(curs[sp]!);
       }
       sp = k + 1;
-      if (s.plus) {
+      if (s.plus && evidence === null && texts[k] !== s.text && !holds(s.text, si - 1, k, matched, m)) {
+        // Too little to say that this short line is the one the edit wrote. It stays, with no author.
+        outTexts.push(texts[k]!);
+        outCurs.push(curs[k]!);
+      } else if (s.plus) {
         give(k, event, evidence ?? (texts[k] !== s.text ? "restyled" : k === p + si - 1 ? "exact" : "shifted"));
       } else {
         outTexts.push(texts[k]!);

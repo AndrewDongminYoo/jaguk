@@ -71,8 +71,8 @@ export function status(repo: Repo): StatusEntry[] {
     if (part.length < 4) continue;
     const code = part.slice(0, 2);
     entries.push({ code, path: part.slice(3) });
-    // A rename or copy is followed by the path it came from.
-    if (code[0] === "R" || code[0] === "C") i++;
+    // A rename or copy is followed by the path it came from, whichever of the two columns reports it.
+    if (/[RC]/.test(code)) i++;
   }
   return entries;
 }
@@ -139,16 +139,32 @@ export function log(repo: Repo, count: number, rev = "HEAD"): CommitInfo[] {
 
 /** The lines a commit added, by path: 1-based line numbers in the commit's version of each file. */
 export function addedLines(repo: Repo, rev: string): Map<string, number[]> {
-  const out = git(repo.top, ["show", "--format=", "--unified=0", "--no-color", "--no-ext-diff", "-M", rev, "--"]);
+  const out = git(repo.top, [
+    "-c",
+    "core.quotePath=false",
+    "show",
+    "--format=",
+    "--unified=0",
+    "--no-color",
+    "--no-ext-diff",
+    "-M",
+    rev,
+    "--",
+  ]);
   const files = new Map<string, number[]>();
   if (out === null) return files;
   let lines: number[] | null = null;
+  let afterOld = false;
   for (const line of out.split("\n")) {
-    if (line.startsWith("+++ ")) {
+    // A file header is the pair "--- a" then "+++ b". An added line that reads "++ x" also starts with "+++".
+    const header = afterOld && line.startsWith("+++ ");
+    afterOld = line.startsWith("--- ");
+    if (header) {
       lines = null;
       if (line.startsWith("+++ b/")) {
         lines = [];
-        files.set(line.slice(6), lines);
+        // git puts a tab after a name that has a space in it.
+        files.set(line.slice(6).replace(/\t$/, ""), lines);
       }
       continue;
     }
