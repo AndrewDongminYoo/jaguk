@@ -14,6 +14,7 @@ const HELP = `
     jaguk why [rev]             which sessions and prompts a commit came from
     jaguk log [rev]             the same, one line per commit
     jaguk live                  sessions running now, and where they collide
+    jaguk map [dir]             one page that shows every file, coloured by the session that wrote each line
     jaguk session <id>          what one session was asked, and what it changed
     jaguk index                 update the index and print what it holds
     jaguk demo                  build an invented repository and sessions to try the commands on
@@ -24,6 +25,8 @@ const HELP = `
     --hours <n>                 live: how far back to look for edits (default 6)
     --watch                     live: refresh every two seconds
     --rebuild                   index: read every transcript again
+    --out <file>                map: where to write the page (default: next to the index)
+    --open                      map: open the page in the browser
     --json                      machine-readable output, for scripts and agents
     --no-index                  answer from the index as it is
     --no-color                  plain text
@@ -41,13 +44,15 @@ interface Args {
   json: boolean;
   watch: boolean;
   rebuild: boolean;
+  out: string | null;
+  open: boolean;
   update: boolean;
   range: [number, number] | null;
   count: number;
   hours: number;
 }
 
-const COMMANDS = new Set(["status", "blame", "who", "why", "log", "live", "session", "index", "demo", "help"]);
+const COMMANDS = new Set(["status", "blame", "who", "why", "log", "live", "map", "session", "index", "demo", "help"]);
 
 function parse(argv: string[]): Args {
   const args: Args = {
@@ -56,6 +61,8 @@ function parse(argv: string[]): Args {
     json: false,
     watch: false,
     rebuild: false,
+    out: null,
+    open: false,
     update: true,
     range: null,
     count: 12,
@@ -70,6 +77,8 @@ function parse(argv: string[]): Args {
     if (a === "--json") args.json = true;
     else if (a === "--watch" || a === "-w") args.watch = true;
     else if (a === "--rebuild") args.rebuild = true;
+    else if (a === "--open") args.open = true;
+    else if (a === "--out") args.out = need("--out", argv[++i]);
     else if (a === "--no-index") args.update = false;
     else if (a === "--no-color" || a === "--no-colour") setColour(false);
     else if (a === "--color" || a === "--colour") setColour(true);
@@ -168,6 +177,15 @@ async function main(): Promise<number> {
       case "live": {
         const { liveCommand } = await import("./commands/live.ts");
         return await liveCommand(ctx, { hours: args.hours, watch: args.watch, json: args.json });
+      }
+      case "map": {
+        const { mapCommand } = await import("./commands/map.ts");
+        return await mapCommand(ctx, {
+          dir: args.positional[0] ?? ".",
+          out: args.out,
+          open: args.open,
+          json: args.json,
+        });
       }
       case "session": {
         if (!args.positional[0]) return missing("a session id, or the start of one");

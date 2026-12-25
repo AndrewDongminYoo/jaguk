@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -188,4 +188,47 @@ test("a control character in a file does not reach the terminal", () => {
   } finally {
     rmSync(join(demo.repo, "notes.txt"));
   }
+});
+
+test("map gives every line of the repository a session, the unknown mark or git history", () => {
+  const m = json(["map"]);
+  assert.equal(m.repository, "tea-timer");
+  const byPath = Object.fromEntries(m.files.map((f: { path: string }) => [f.path, f]));
+  assert.deepEqual(Object.keys(byPath).sort(), [
+    "README.md",
+    "src/chime.ts",
+    "src/format.test.ts",
+    "src/format.ts",
+    "src/pause.ts",
+    "src/timer.ts",
+  ]);
+  const index = (id: string): number => m.sessions.findIndex((s: { id: string }) => s.id === id);
+  // Runs are [count, who, prompt, evidence, minutes]. -1 is the unknown hand and -2 is git history.
+  const who = (path: string): number[] =>
+    byPath[path].runs.flatMap((r: number[]) => Array.from({ length: r[0]! }, () => r[1]!));
+  assert.deepEqual(who("README.md"), [-2, -2, -2, -1, -1]);
+  assert.equal(
+    who("src/chime.ts").every((w) => w === index(demo.sessions.chime)),
+    true,
+  );
+  assert.equal(who("src/timer.ts")[10], -1);
+  assert.equal(who("src/timer.ts")[4], index(demo.sessions.pause));
+  // Every line is in exactly one run.
+  for (const f of m.files)
+    assert.equal(
+      f.runs.reduce((n: number, r: number[]) => n + r[0]!, 0),
+      f.lines,
+    );
+  // The prompt behind a run is text that a person typed.
+  const first = byPath["src/chime.ts"].runs[0];
+  assert.match(m.prompts[first[2]], /^Play a chime/);
+
+  // The page is one file that asks the network for nothing.
+  const out = join(root, "map.html");
+  const r = run(["map", "--out", out]);
+  assert.equal(r.status, 0, r.stderr);
+  const html = readFileSync(out, "utf8");
+  assert.match(html, /Content-Security-Policy" content="default-src 'none'/);
+  assert.doesNotMatch(html, /https?:\/\//);
+  assert.equal(statSync(out).mode & 0o777, 0o600);
 });
