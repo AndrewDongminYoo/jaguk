@@ -84,6 +84,7 @@ jaguk demo
 | `jaguk log [rev]`        | Which sessions did each commit come from?                            |
 | `jaguk why [rev]`        | The same for one commit, file by file, with the prompts.             |
 | `jaguk live`             | Which sessions are running now, and where do they collide?           |
+| `jaguk map [dir]`        | One page: every file of the repository, coloured line by line.       |
 | `jaguk session <id>`     | What was one session asked, and what did it change?                  |
 | `jaguk index`            | Update the index and print what it holds.                            |
 | `jaguk demo [dir]`       | Build an invented project to try the commands on.                    |
@@ -96,6 +97,8 @@ jaguk demo
 | `-n <count>`      | `log`: number of commits. The default is 12.                        |
 | `--hours <n>`     | `live`: how far back to look for edits. The default is 6.           |
 | `--watch`         | `live`: draw again every two seconds.                               |
+| `--out <file>`    | `map`: where to write the page. The default is next to the index.   |
+| `--open`          | `map`: open the page in the browser.                                |
 | `--rebuild`       | `index`: delete the index and read every transcript again.          |
 | `--json`          | Machine-readable output. Every command except `demo` has it.        |
 | `--no-index`      | Answer from the index as it is, without reading new transcript text. |
@@ -191,6 +194,19 @@ Or two sessions edited the same file inside the window, one of them is still run
 Claude Code registers each running process under `sessions/` in its config directory.
 Codex keeps no such list, so a Codex session counts as running when its rollout was written in the last three minutes.
 
+### map
+
+![Every file of the invented project as a building, each floor coloured by the session that wrote the line](docs/map.png)
+
+`jaguk map` writes one page for the whole repository.
+Each building is a file and each floor is a line.
+"who" colours a line by the session that wrote it, and "when" by the time it was written, so the layers of a file show in the order they were laid down.
+Select a session to see only its lines, and point at a floor to read the prompt behind it.
+
+The page is one file that loads nothing: its content security policy forbids every request.
+It holds prompts, so it is written next to the index with the same permissions.
+A link that ends in `#when` opens it coloured by time.
+
 ### session
 
 ```log
@@ -226,18 +242,26 @@ The link between a line and a session has one of five strengths.
 | `↗`  | `elsewhere` | The edit wrote this text into another checkout of the same file, such as a worktree.                 |
 | `$`  | `scripted`  | No edit wrote the line, but its text is in a shell command or a script that the session ran.         |
 
+A wrong author is worse than no author.
+Where the evidence is thin, the line stays unknown.
+
 `restyled` is why a commit named "format the sources" does not hide who wrote the code.
 When a formatter splits one long line into five, no line is left as it was written.
-`jaguk` compares the text between the two neighbours that still match, with the formatter's choices taken out.
+`jaguk` compares the words between the two neighbours that still match, with the formatter's choices taken out: spacing, quote style, commas, parentheses.
+The words themselves must be the same, so `wait(1, 0)` is not `wait(10)`.
+A short line such as `}` keeps its author only between two lines that also match.
 
 `elsewhere` follows work through a worktree.
 An edit made at `repo-worktrees/feature/src/a.ts` is the same file as `repo/src/a.ts` when both checkouts share one `.git` directory.
-A worktree that has been removed cannot be asked, so it is accepted when it was inside the repository or in a directory named after it.
+A worktree that has been removed cannot be asked.
+It is accepted only where worktrees are put on purpose: under a `worktrees` directory inside the repository, or in a directory named `<repository>-worktrees`.
+An edit of the path itself always comes first, and an edit elsewhere explains only what is left.
 
 `scripted` covers a session that edits through the shell: a here-document, `python3 -c`, or a patch script that it wrote to a scratch directory and then ran.
-The claim is weaker than an edit record, so four conditions apply.
+The claim is weaker than an edit record, so five conditions apply.
 The command or the script must name the file.
-It must concern this checkout: it names the checkout's path, or it ran inside it.
+It must be able to write into the file: a redirect whose target is the file, an in-place edit, a script that writes, or a scratch file that the session went on to run or copy. A command that reads or searches the file is credited with nothing, however much of it the command quotes.
+It must concern this checkout: it names the file's path or the checkout's directory, or it ran inside a checkout of the repository.
 It must have run when the line could have been written: after the file's last commit for an uncommitted line, before the commit for a committed one.
 And it must contain the line's text.
 
@@ -289,6 +313,8 @@ Delete the index to forget: `jaguk index --rebuild` reads again whatever transcr
 - A session on another machine left no transcript here. Its lines show as git history only.
 - `live` sees the files that sessions edited with Edit, Write or a patch. A file changed only through the shell does not appear in a session's recent files.
 - A line shorter than a few characters, such as `}`, is credited by its position among its neighbours. After heavy rewriting by hand, such a line can stay unknown.
+- A formatter that changes more than spacing, quotes, commas and parentheses makes a line unknown. `a+b` rewritten as `a + b` is such a change.
+- A removed worktree that was a sibling directory with another name, such as `repo-feature`, is not recognised. While it exists it is, because then git can be asked.
 
 ## Development
 
