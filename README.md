@@ -324,6 +324,7 @@ Delete the index to forget: `jaguk index --rebuild` reads again whatever transcr
 - A session on another machine left no transcript here. Its lines show as git history only.
 - `live` sees the files that sessions edited with Edit, Write or a patch. A file changed only through the shell does not appear in a session's recent files.
 - A line shorter than a few characters, such as `}`, is credited by its position among its neighbours. After heavy rewriting by hand, such a line can stay unknown.
+- A shell command is read, not run. A file written into a directory that only the shell knows, such as `cd "$(mktemp -d)"` or a path in a variable from outside the command line, is not taken for this file, and a write that really went to this file through such a path stays unknown.
 - A formatter that changes more than spacing, quotes, commas and parentheses makes a line unknown. `a+b` rewritten as `a + b` is such a change.
 - A removed worktree in a sibling directory, such as `repo-feature`, is recognised only when the `git worktree add` that made it is on record with its path written out. A path that came from a variable defined outside that command line is not guessed.
 

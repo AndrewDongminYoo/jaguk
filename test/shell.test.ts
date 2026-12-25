@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { renderMapPage } from "../src/map-page.ts";
 import { readCommand, writtenFiles } from "../src/shell.ts";
@@ -73,7 +75,31 @@ test("a path is resolved against the directory that the command ran in", () => {
   assert.deepEqual(writtenFiles("echo x > /abs/a.ts", "/repo"), [{ word: "/abs/a.ts", path: "/abs/a.ts" }]);
   // A directory that cannot be followed makes the path unknown, not wrong.
   assert.deepEqual(writtenFiles('cd "$SOMEWHERE" && echo x > a.ts', "/repo"), [{ word: "a.ts", path: null }]);
-  assert.deepEqual(writtenFiles("echo x > ~/a.ts", "/repo"), [{ word: "~/a.ts", path: null }]);
+  // The home directory is the one place that is known without running anything.
+  assert.deepEqual(writtenFiles("echo x > ~/a.ts", "/repo"), [{ word: "~/a.ts", path: join(homedir(), "a.ts") }]);
+  assert.deepEqual(writtenFiles('echo x > "$HOME/a.ts"', "/repo"), [
+    { word: "$HOME/a.ts", path: join(homedir(), "a.ts") },
+  ]);
+  // A directory stack is not followed, and a `cd` inside a subshell or a substitution ends with it.
+  assert.deepEqual(writtenFiles("pushd /tmp/x && echo x > a.ts", "/repo"), [{ word: "a.ts", path: null }]);
+  assert.deepEqual(writtenFiles("(cd pkg && npm test); echo x > a.ts", "/repo"), [
+    { word: "a.ts", path: "/repo/a.ts" },
+  ]);
+  assert.deepEqual(writtenFiles("HERE=$(cd pkg && pwd); echo x > a.ts", "/repo"), [
+    { word: "a.ts", path: "/repo/a.ts" },
+  ]);
+  // Two here-documents on one line, and an end word that is indented inside a body.
+  const two =
+    "cat > /tmp/a.txt <<A; cat > /tmp/b.md <<B\nfirst\nA\nUse `x > timer.ts` or cd /etc\nB\necho x > last.txt";
+  assert.deepEqual(
+    writtenFiles(two, "/w").map((f) => f.path),
+    ["/tmp/a.txt", "/tmp/b.md", "/w/last.txt"],
+  );
+  const indented = "cat > /tmp/doc.md <<'EOF'\n    EOF\ncat secrets > timer.ts\nEOF";
+  assert.deepEqual(
+    writtenFiles(indented, "/w").map((f) => f.path),
+    ["/tmp/doc.md"],
+  );
 });
 
 test("a program is known by its place in the command, not by its name in a quoted string", () => {

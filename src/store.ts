@@ -6,7 +6,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mutatorKind } from "./suspects.ts";
 import type { Agent, EditKind, Hunk, ScanResult, ScanState } from "./types.ts";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const SCHEMA = `
 CREATE TABLE source(

@@ -75,7 +75,7 @@ export function pathAliases(path: string): string[] {
   return [...out];
 }
 
-const sameRepoCache = new Map<string, boolean>();
+const sameRepoCaches = new WeakMap<Store, Map<string, boolean>>();
 
 /**
  * The shared `.git` directory of a checkout whose top is `top`, read from the file system without running git.
@@ -114,6 +114,8 @@ const worktreeHomes = (name: string): string[] => [
  */
 function sameRepository(store: Store, repo: Repo, otherTop: string): boolean {
   const key = `${store.generation}\0${repo.commonDir}\0${otherTop}`;
+  let sameRepoCache = sameRepoCaches.get(store);
+  if (!sameRepoCache) sameRepoCaches.set(store, (sameRepoCache = new Map()));
   const cached = sameRepoCache.get(key);
   if (cached !== undefined) return cached;
   let ok: boolean;
@@ -171,11 +173,11 @@ export function tighten(hunks: readonly Hunk[], texts: readonly string[]): Hunk[
     for (const at of new Set([first, last])) {
       if (at === undefined) continue;
       const part = lines[at]!.slice(1);
-      if (whole.has(part) || part.trim().length < 3) continue;
+      if (whole.has(part) || part.trim().length < 8) continue;
       // A string of one line may sit anywhere in its line. Of several lines, the first runs to the end of its line
       // and the last starts at the beginning of its line.
       const holds = (line: string): boolean =>
-        first === last ? line.includes(part) : at === first ? line.endsWith(part) : line.startsWith(part);
+        first === last ? wholeWords(line, part) : at === first ? line.endsWith(part) : line.startsWith(part);
       const found = [...whole].filter(holds);
       if (found.length === 1) lines[at] = `+${found[0]}`;
     }
@@ -183,6 +185,28 @@ export function tighten(hunks: readonly Hunk[], texts: readonly string[]): Hunk[
     done.set(hunk, tight);
     return tight;
   });
+}
+
+/** Whether `line` holds `part` with no word character running on at either end. */
+function wholeWords(line: string, part: string): boolean {
+  for (let at = line.indexOf(part); at >= 0; at = line.indexOf(part, at + 1)) {
+    const before = line[at - 1];
+    const after = line[at + part.length];
+    const open = /^\w/.test(part) && before !== undefined && /\w/.test(before);
+    const shut = /\w$/.test(part) && after !== undefined && /\w/.test(after);
+    if (!open && !shut) return true;
+  }
+  return false;
+}
+
+/** The lines that a patch adds, when a text is a patch. Its context lines were in the file before it. */
+function addedByPatch(text: string): string {
+  if (!/^@@ /m.test(text)) return text;
+  return text
+    .split("\n")
+    .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+    .map((l) => l.slice(1))
+    .join("\n");
 }
 
 /** A resumed session can repeat its parent's records under a second transcript. Keep the first. */
@@ -283,6 +307,19 @@ function canMean(text: string, name: string, isOurs: (path: string) => boolean):
   return !any;
 }
 
+/** A script that makes a temporary directory may write its files there, under any name. */
+const MAKES_TEMP = /\b(mkdtemp|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTemporaryFile)\b/;
+
+/**
+ * `canMean`, without the places where the name is joined to a temporary directory on the same line,
+ * as in `open(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w")`.
+ */
+function scriptCanMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
+  const lines = text.split("\n");
+  if (!lines.some((line) => line.includes(name))) return canMean(text, name, isOurs);
+  return lines.some((line) => line.includes(name) && !MAKES_TEMP.test(line) && canMean(line, name, isOurs));
+}
+
 /**
  * Whether a command line can have put text into this file.
  * Each simple command of the line is looked at alone, so that `sed -i x other.ts && grep line this.ts` does not count.
@@ -299,7 +336,7 @@ function canWrite(
   const isThisFile = (segment: Segment, word: string): boolean => {
     if (basename(word) !== name) return false;
     const full = resolveIn(segment.dir, word);
-    return full === null ? !word.startsWith("/") : isOurs(full);
+    return full !== null && isOurs(full);
   };
   for (const segment of readCommand(command, cwd)) {
     // `cat > file`, `cat <<EOF >> file`, `… | tee file`
@@ -319,7 +356,7 @@ function canWrite(
       const texts = [...segment.bodies, ...named.map(([, text]) => text)];
       if (inline >= 0 && segment.argv[inline + 1] !== undefined) texts.push(segment.argv[inline + 1]!);
       for (const text of texts) {
-        if (!canMean(text, name, isOurs)) continue;
+        if (!scriptCanMean(text, name, isOurs)) continue;
         // A shell script writes the way a command line does.
         if (/^(bash|sh|zsh)$/.test(program)) {
           if (depth < 2 && canWrite(text, segment.dir ?? cwd, name, isOurs, scripts, depth + 1)) return true;
@@ -421,7 +458,7 @@ function creditScripted(
     const ran = store.withPayloads(
       scripts.filter((e) => e.ts <= cmd.ts + SLACK_MS && !self.has(e.path) && cmd.command.includes(basename(e.path))),
     );
-    const byName = new Map(ran.map((e) => [basename(e.path), hunkText(e)]));
+    const byName = new Map(ran.map((e) => [basename(e.path), addedByPatch(hunkText(e))]));
     const text = [cmd.command, ...byName.values()].join("\n");
     if (canWrite(cmd.command, cmd.cwd, name, isOurs, byName)) {
       if (!concerns(store, repo, paths, text, cmd)) continue;
@@ -447,7 +484,7 @@ function creditScripted(
   // Such a script counts only when the session went on to run it. A note that quotes the file wrote nothing.
   for (const e of store.scriptsMentioning(name, until)) {
     if (used.has(e.id) || self.has(e.path)) continue;
-    const text = hunkText(e);
+    const text = addedByPatch(hunkText(e));
     const runner = runnerOf(basename(e.path), text, e.sessionId, e.ts);
     if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
     sources.push({ meta: standIn(runner, "script"), text });
@@ -568,15 +605,34 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
       if (credit[i] === null && other && foreignIds.has(other.edit)) credit[i] = other;
     }
   }
-  // A rewrite is given only the lines that no edit with a patch explains, newest rewrite first.
-  // Its text also holds every line that was there before it, and those belong to whoever wrote them.
+  const gitBlame = repo && !options.noGit && content !== null ? blame(repo, rel, options.rev) : null;
+  // A Write over an existing file, recorded without a patch, holds every line that was there before it.
+  // It is given a line only when no edit with a patch explains the line and the line is newer than the write's
+  // starting point: git dates it after the write, or an older record of the whole file does not hold it.
+  // A commit's own added lines (`until` is set) are new by definition.
   for (const rewrite of rewrites) {
     if (!credit.includes(null)) break;
+    const wrote = byId.get(rewrite.id)!.ts;
+    // Without git, the newest older record of the whole file says which lines were there before.
+    const older = history.findLast((e) => !e.foreign && e.content !== null && e.ts < wrote && e.id !== rewrite.id);
+    const before = older ? new Set(splitLines(older.content ?? "")) : null;
     const fromRewrite = replay(texts, [rewrite]);
-    for (let i = 0; i < credit.length; i++) if (credit[i] === null) credit[i] = fromRewrite[i] ?? null;
+    for (let i = 0; i < credit.length; i++) {
+      if (credit[i] !== null || !fromRewrite[i]) continue;
+      let isNew: boolean;
+      if (gitBlame !== null) {
+        const sha = gitBlame.shas[i] ?? null;
+        isNew =
+          sha === null
+            ? before === null || !before.has(texts[i]!)
+            : (gitBlame.commits.get(sha)?.time ?? 0) + SLACK_MS >= wrote;
+      } else {
+        isNew = options.until !== undefined || (before !== null && !before.has(texts[i]!));
+      }
+      if (isNew) credit[i] = fromRewrite[i]!;
+    }
   }
 
-  const gitBlame = repo && !options.noGit && content !== null ? blame(repo, rel, options.rev) : null;
   const lines: LineBlame[] = texts.map((text, i) => ({
     n: i + 1,
     text,

@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { readCommand, resolveIn } from "./shell.ts";
 import type { Store } from "./store.ts";
 
 export interface WorktreeAdd {
@@ -8,48 +8,36 @@ export interface WorktreeAdd {
   from: string;
 }
 
-const unquote = (word: string): string => word.replace(/^(["'])(.*)\1$/, "$2");
-
 /**
  * The worktrees that a command line made with `git worktree add`.
- * A session often names its directories first, as in `R=/code/app W=/code/app-fix git -C $R worktree add -b fix $W`,
- * so assignments on the same command line are filled in. A path that still holds a variable is left out.
+ * The line is read as a shell reads it, so a `cd` before the command and the names that the line gives its
+ * directories are followed, as in `R=/code/app W=$R-fix git -C $R worktree add -b fix $W`.
+ * A command whose directory or path cannot be known is left out.
  */
 export function parseWorktreeAdds(command: string, cwd: string): WorktreeAdd[] {
-  const vars = new Map<string, string>();
-  for (const m of command.matchAll(/(?:^|[\s;&(])([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/g)) {
-    vars.set(m[1]!, unquote(m[2]!));
-  }
-  const expand = (word: string): string => {
-    let out = unquote(word);
-    // A variable may be defined with another one, such as W=$R-fix.
-    for (let depth = 0; depth < 4 && out.includes("$"); depth++) {
-      out = out.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (all: string, name: string) => vars.get(name) ?? all);
-    }
-    return out;
-  };
-
   const out: WorktreeAdd[] = [];
-  const pattern = /\bgit\b((?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*)\s+worktree\s+add\b([^\n;&|]*)/g;
-  for (const m of command.matchAll(pattern)) {
-    const dir = /-C\s+(\S+)/.exec(m[1]!);
-    const from = dir ? expand(dir[1]!) : cwd;
-    if (from === "" || from.includes("$")) continue;
-    const args = m[2]!.trim().split(/\s+/);
-    let path: string | null = null;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      // These options take a value. Every other option stands alone.
-      if (a === "-b" || a === "-B" || a === "--reason" || a === "--orphan") {
-        i++;
-        continue;
-      }
-      if (a.startsWith("-") || a === "") continue;
-      path = expand(a);
-      break;
+  for (const segment of readCommand(command, cwd)) {
+    const argv = segment.argv;
+    if (!/^(?:.*\/)?git$/.test(argv[0] ?? "")) continue;
+    let from = segment.dir;
+    let i = 1;
+    for (; i < argv.length && argv[i]!.startsWith("-"); i++) {
+      if (argv[i] === "-C") from = argv[i + 1] === undefined ? null : resolveIn(from, argv[i + 1]!);
+      if (argv[i] === "-C" || argv[i] === "-c") i++;
     }
-    if (path === null || path.includes("$") || path.includes("`")) continue;
-    out.push({ path: resolve(resolve(cwd || "/", from), path), from: resolve(cwd || "/", from) });
+    if (argv[i] !== "worktree" || argv[i + 1] !== "add" || from === null) continue;
+    let word: string | null = null;
+    for (let j = i + 2; j < argv.length; j++) {
+      const a = argv[j]!;
+      // These options take a value. Every other option stands alone.
+      if (a === "-b" || a === "-B" || a === "--reason" || a === "--orphan") j++;
+      else if (!a.startsWith("-")) {
+        word = a;
+        break;
+      }
+    }
+    const path = word === null ? null : resolveIn(from, word);
+    if (path !== null) out.push({ path, from });
   }
   return out;
 }

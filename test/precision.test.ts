@@ -764,3 +764,121 @@ test("a script that writes a file of this name from another project's directory 
     store.close();
   }
 });
+
+test("a file of this name written where the directory cannot be known is not this file", () => {
+  const body = '{\n  "compilerOptions": {\n    "strict": true,\n    "target": "es2024"\n  }\n}\n';
+  const dir = project("unknown-dir", "tsconfig.json", body, { repo: true });
+  const file = join(dir, "tsconfig.json");
+  const doc = `<<'EOF'\n${body}EOF`;
+  const commands = [
+    `cd "$(mktemp -d)" && cat > tsconfig.json ${doc}`,
+    `cat > ~/scratch/tsconfig.json ${doc}`,
+    `D=$(mktemp -d); cat > "$D/tsconfig.json" ${doc}`,
+    `cat > "$TMPDIR/repro/tsconfig.json" ${doc}`,
+    `pushd /tmp/repro && cat > tsconfig.json ${doc}`,
+    `python3 - <<'PY'\nimport os, tempfile\nopen(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w").write("""${body}""")\nPY`,
+  ];
+  for (const command of commands) {
+    const store = new Store(":memory:");
+    try {
+      record(store, "repro", { cmds: [{ ts: minute(10), cwd: dir, command }] });
+      assert.deepEqual(authors(store, file), [null, null, null, null, null, null], command.slice(0, 40));
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test("a rewrite of a file keeps to the lines that it added, and a patch to the lines that it adds", () => {
+  const six = Array.from({ length: 6 }, (_, i) => `export const kept${i} = ${i};`).join("\n");
+  const dir = project("kept", "src/values.ts", `${six}\nexport const added = 7;\n`, { repo: true });
+  const file = join(dir, "src/values.ts");
+  writeFileSync(file, `${six}\n`);
+  git(dir, ["add", "-A"]);
+  git(dir, ["-c", "user.name=T", "commit", "-q", "-m", "by hand", "--date", new Date(minute(0)).toISOString()]);
+  writeFileSync(file, `${six}\nexport const added = 7;\n`);
+  const store = new Store(":memory:");
+  try {
+    // The commit above is stamped now, long after the write below, so the six lines are dated by an older record too.
+    record(store, "nobody", { edits: [{ ts: minute(-10), path: file, kind: "create", content: `${six}\n` }] });
+    record(store, "sub", {
+      edits: [
+        { ts: minute(60), path: file, kind: "update", tool: "Write", content: `${six}\nexport const added = 7;\n` },
+      ],
+    });
+    assert.deepEqual(authors(store, file).slice(6), ["sub"]);
+    assert.equal(authors(store, file).slice(0, 6).includes("sub"), false);
+  } finally {
+    store.close();
+  }
+
+  // A patch that is applied brings its added lines. Its context lines were typed by someone else.
+  const typed =
+    "function start() {\n  const typedByHand = readClock();\n  logStart(typedByHand);\n  return typedByHand;\n}\n";
+  const dir2 = project("patched", "src/start.ts", typed, { repo: true });
+  const patch =
+    "--- a/src/start.ts\n+++ b/src/start.ts\n@@ -1,4 +1,5 @@\n function start() {\n   const typedByHand = readClock();\n+  logStart(typedByHand);\n   return typedByHand;\n }\n";
+  const scratch = "/private/tmp/claude-1/s/5/scratchpad";
+  const store2 = new Store(":memory:");
+  try {
+    record(store2, "patcher", {
+      edits: [{ ts: minute(9), path: `${scratch}/fix.patch`, content: patch }],
+      cmds: [{ ts: minute(10), cwd: dir2, command: `git apply ${scratch}/fix.patch` }],
+    });
+    assert.deepEqual(authors(store2, join(dir2, "src/start.ts")), [null, null, "patcher", null, null]);
+  } finally {
+    store2.close();
+  }
+});
+
+test("a short part of a line does not move a line to the edit that held the part", () => {
+  const dir = project("part", "src/wait.ts", "const start = now();\nconst timeout = 30;\nrun(start);\n");
+  const file = join(dir, "src/wait.ts");
+  const store = new Store(":memory:");
+  try {
+    record(store, "first", {
+      edits: [
+        {
+          ts: minute(1),
+          path: file,
+          kind: "create",
+          content: "const start = now();\nconst timeout = 30;\nrun(start);\n",
+        },
+      ],
+    });
+    // A later call changed "in" to "out" in a line that is gone. "out" is in the timeout line only by chance.
+    record(store, "second", {
+      edits: [
+        { ts: minute(2), path: file, kind: "update", tool: "Edit", hunks: makeHunks(["in"], ["out"]), loose: true },
+      ],
+    });
+    assert.deepEqual(authors(store, file), ["first", "first", "first"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("a worktree made after cd to another repository is not this repository's", () => {
+  assert.deepEqual(parseWorktreeAdds("cd /code/other && git worktree add /code/wt-fix -b fix", "/code/app"), [
+    { path: "/code/wt-fix", from: "/code/other" },
+  ]);
+  assert.deepEqual(parseWorktreeAdds('cd "$SOMEWHERE" && git worktree add ../wt', "/code/app"), []);
+  const content = "import { boot } from './boot';\nconst app = boot(process.argv);\napp.listen();\n";
+  const dir = project("mine", "src/index.ts", content, { repo: true });
+  const store = new Store(":memory:");
+  try {
+    record(store, "other", {
+      cmds: [
+        {
+          ts: minute(1),
+          cwd: dir,
+          command: `cd ${join(root, "theirs")} && git worktree add ${join(root, "wt-fix")} -b fix`,
+        },
+      ],
+      edits: [{ ts: minute(2), path: join(root, "wt-fix", "src/index.ts"), content }],
+    });
+    assert.deepEqual(authors(store, join(dir, "src/index.ts")), [null, null, null]);
+  } finally {
+    store.close();
+  }
+});

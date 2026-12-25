@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
 /**
@@ -29,30 +30,35 @@ interface Token {
 
 const MARK = `${String.fromCharCode(0)}H`;
 
-/** Takes the bodies of here-documents out of a command line and leaves a mark where each one was fed in. */
+/**
+ * Takes the bodies of here-documents out of a command line and leaves a mark where each one was fed in.
+ * A line may start several, and their bodies follow in the same order.
+ * The end word stands alone on its line. Only `<<-` allows tabs before it.
+ */
 function liftHeredocs(command: string): { line: string; bodies: string[] } {
   const bodies: string[] = [];
-  const start = /(?<!<)<<(?!<)-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/;
-  let line = "";
-  let rest = command;
-  for (;;) {
-    const m = start.exec(rest);
-    if (!m) break;
-    const lineEnd = rest.indexOf("\n", m.index);
-    line += `${rest.slice(0, m.index)} ${MARK}${bodies.length} `;
-    if (lineEnd < 0) {
-      bodies.push("");
-      rest = "";
-      break;
+  const out: string[] = [];
+  const lines = command.split("\n");
+  const start = /(?<!<)<<(?!<)(-?)[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\2/g;
+  for (let i = 0; i < lines.length;) {
+    const started: Array<{ word: string; tabs: boolean }> = [];
+    out.push(
+      lines[i++]!.replace(start, (_all: string, dash: string, _quote: string, word: string) => {
+        started.push({ word, tabs: dash === "-" });
+        return ` ${MARK}${bodies.length + started.length - 1} `;
+      }),
+    );
+    for (const doc of started) {
+      const body: string[] = [];
+      while (i < lines.length) {
+        const text = lines[i++]!;
+        if ((doc.tabs ? text.replace(/^\t+/, "") : text) === doc.word) break;
+        body.push(text);
+      }
+      bodies.push(body.length > 0 ? `${body.join("\n")}\n` : "");
     }
-    // What follows the word on the same line still belongs to the command: `cat <<EOF > file`.
-    line += rest.slice(m.index + m[0].length, lineEnd + 1);
-    const after = rest.slice(lineEnd + 1);
-    const end = new RegExp(`^[ \\t]*${m[2]}[ \\t]*$`, "m").exec(after);
-    bodies.push(end ? after.slice(0, end.index) : after);
-    rest = end ? after.slice(end.index + end[0].length) : "";
   }
-  return { line: line + rest, bodies };
+  return { line: out.join("\n"), bodies };
 }
 
 function tokenize(line: string): Token[] {
@@ -174,7 +180,12 @@ export function readCommand(command: string, cwd: string): Segment[] {
   if (known) return known;
   const segments = parseCommand(command, cwd);
   // What is kept is counted in characters: the line, its here-document bodies, and its words.
-  const size = command.length * 2 + segments.reduce((n, s) => n + s.plain.length + s.argv.join("").length, 0);
+  const size =
+    command.length * 2 +
+    segments.reduce(
+      (n, s) => n + 64 + s.plain.length + s.argv.join("").length + s.redirects.join("").length + (s.dir?.length ?? 0),
+      0,
+    );
   if (size > MAX_REMEMBERED / 16) return segments;
   if (remembered + size > MAX_REMEMBERED) {
     read.clear();
@@ -220,6 +231,8 @@ function parseCommand(command: string, cwd: string): Segment[] {
   let plain: string[] = [];
   let expectTarget = false;
   let skipWord = false;
+  const outer: Array<string | null> = [];
+  let inBackticks = false;
   const close = (): void => {
     current.plain = plain.join(" ");
     if (current.argv.length > 0 || current.redirects.length > 0) {
@@ -227,7 +240,12 @@ function parseCommand(command: string, cwd: string): Segment[] {
       const [program, target] = current.argv;
       if (program === "cd" && current.argv.length <= 2) {
         const to = target === undefined ? null : expand(target);
-        dir = dir !== null && to !== null && !to.includes("$") && to !== "-" ? resolve(dir, to) : null;
+        const next = dir === null || to === null || to === "-" ? null : resolveIn(dir, to);
+        // A directory longer than any path is not one to follow.
+        dir = next !== null && next.length <= MAX_EXPANDED ? next : null;
+      } else if (program === "pushd" || program === "popd") {
+        // A directory stack is not followed. What comes after runs in a place that is not known.
+        dir = null;
       }
     }
     current = { argv: [], plain: "", redirects: [], bodies: [], dir };
@@ -239,8 +257,21 @@ function parseCommand(command: string, cwd: string): Segment[] {
   for (const token of tokenize(line)) {
     if (token.type === "op") {
       // The word after `<` or `<<<` is input, not an argument.
-      if (token.text === "<" || token.text === "<<<") skipWord = true;
-      else close();
+      if (token.text === "<" || token.text === "<<<") {
+        skipWord = true;
+        continue;
+      }
+      close();
+      // A `cd` inside a subshell or a command substitution ends with it.
+      const text = token.text;
+      if (text === "(" || text === "<(" || text === ">(" || (text === "`" && !inBackticks)) {
+        if (text === "`") inBackticks = true;
+        outer.push(dir);
+      } else if (text === ")" || text === "`") {
+        if (text === "`") inBackticks = false;
+        if (outer.length > 0) dir = outer.pop()!;
+        current.dir = dir;
+      }
       continue;
     }
     if (token.type === "redirect") {
@@ -276,7 +307,11 @@ function parseCommand(command: string, cwd: string): Segment[] {
 
 /** A path as a command wrote it, made absolute against the directory the command ran in. Null when it cannot be known. */
 export function resolveIn(dir: string | null, word: string): string | null {
+  if (/^\$(HOME\b|\{HOME\})/.test(word)) return resolveIn(dir, homedir() + word.replace(/^\$(HOME|\{HOME\})/, ""));
   if (word.includes("$") || word.includes("`")) return null;
+  // `~` and `$HOME` are the one directory that is known without running anything.
+  const home = homedir();
+  if (word === "~" || word.startsWith("~/")) return resolveIn(dir, home + word.slice(1));
   if (word.startsWith("~")) return null;
   if (isAbsolute(word)) return resolve(word);
   return dir === null ? null : resolve(dir, word);
