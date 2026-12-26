@@ -763,6 +763,54 @@ test("a script that writes a file of this name from another project's directory 
   } finally {
     store.close();
   }
+
+  // A full path in the script says which file it means, wherever the command ran.
+  const write = (path: string): string => `python3 - <<'PY'\nopen("${path}", "w").write("${line}\\n")\nPY`;
+  const store2 = new Store(":memory:");
+  try {
+    record(store2, "elsewhere", {
+      cmds: [{ ts: minute(10), cwd: dir, command: write(join(root, "there", "src/timer.ts")) }],
+    });
+    assert.deepEqual(authors(store2, file), [null]);
+    record(store2, "by-path", { cmds: [{ ts: minute(11), cwd: join(root, "there"), command: write(file) }] });
+    assert.deepEqual(authors(store2, file), ["by-path"]);
+  } finally {
+    store2.close();
+  }
+});
+
+test("a rewrite with no record of the file before it is not given the lines that were already there", () => {
+  const six = Array.from({ length: 6 }, (_, i) => `export const older${i} = ${i};`).join("\n");
+  const now = `${six}\nexport const newer = 7;\n`;
+
+  // In a repository, the commit dates the six lines before the write.
+  const dir = project("dated-by-commit", "src/values.ts", `${six}\n`, { repo: true });
+  const file = join(dir, "src/values.ts");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "by hand"]);
+  writeFileSync(file, now);
+  const store = new Store(":memory:");
+  try {
+    // The commit is stamped with the time of this test run, so the write is put an hour after it.
+    record(store, "sub", {
+      edits: [{ ts: Date.now() + 3_600_000, path: file, kind: "update", tool: "Write", content: now }],
+    });
+    assert.deepEqual(authors(store, file), [null, null, null, null, null, null, "sub"]);
+  } finally {
+    store.close();
+  }
+
+  // Without a repository and without an older record, nothing says which lines are new.
+  const bare = project("dated-by-nothing", "values.ts", now);
+  const store2 = new Store(":memory:");
+  try {
+    record(store2, "sub", {
+      edits: [{ ts: minute(30), path: join(bare, "values.ts"), kind: "update", tool: "Write", content: now }],
+    });
+    assert.deepEqual(authors(store2, join(bare, "values.ts")), [null, null, null, null, null, null, null]);
+  } finally {
+    store2.close();
+  }
 });
 
 test("a file of this name written where the directory cannot be known is not this file", () => {

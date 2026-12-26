@@ -33,6 +33,20 @@ test("a here-document is lifted out of the line, and what follows it still belon
   assert.deepEqual(redirectTargets("cat <<EOF > src/timer.ts\nx\nEOF\necho done"), ["src/timer.ts"]);
   // A here-string is not a here-document.
   assert.deepEqual(redirectTargets('grep foo <<< "$x" > out.txt'), ["out.txt"]);
+
+  // Tabs before the end word end the body only after `<<-`. After `<<`, that line is part of the body.
+  const plain = readCommand("cat > a.txt <<EOF\none\n\tEOF\ntwo\nEOF\necho done", "/repo");
+  assert.equal(plain[0]!.bodies[0], "one\n\tEOF\ntwo\n");
+  assert.deepEqual(
+    plain.map((s) => s.argv.join(" ")),
+    ["cat", "echo done"],
+  );
+  const dashed = readCommand("cat > a.txt <<-EOF\n\tone\n\tEOF\necho done", "/repo");
+  assert.equal(dashed[0]!.bodies[0], "\tone\n");
+  assert.deepEqual(
+    dashed.map((s) => s.argv.join(" ")),
+    ["cat", "echo done"],
+  );
 });
 
 test("redirects are told from the other uses of `>`", () => {
@@ -110,6 +124,10 @@ test("a program is known by its place in the command, not by its name in a quote
   assert.equal(mutatorKind("fvm dart format lib/"), "formatter");
   assert.equal(mutatorKind("git -C /repo status --short"), null);
   assert.equal(mutatorKind("git -C /repo stash"), "git");
+  // A pattern that reads on past the program's name must not read a quoted word either.
+  assert.equal(mutatorKind('git -C /repo log --grep "fix the checkout flow"'), null);
+  assert.equal(mutatorKind('eslint src/ --rule "no-console: [error, { note: use --fix later }]"'), null);
+  assert.equal(mutatorKind("eslint src/ --fix"), "formatter");
   assert.equal(mutatorKind("bun install"), "generator");
   assert.equal(mutatorKind('bash "$S/gen.sh"'), "script");
   assert.equal(mutatorKind("python3 - <<'EOF'\nprint('git reset --hard')\nEOF"), "script");
