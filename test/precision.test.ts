@@ -904,6 +904,7 @@ test("a file of this name written where the directory cannot be known is not thi
     `python3 - <<'PY'\nimport os, tempfile\nd = tempfile.mkdtemp()\nopen(os.path.join(d, "tsconfig.json"), "w").write("""${body}""")\nPY`,
     `python3 - <<'PY'\nimport os\nos.chdir("/tmp/repro")\nopen("tsconfig.json", "w").write("""${body}""")\nPY`,
     `node - <<'JS'\nprocess.chdir("/tmp/repro");\nrequire("fs").writeFileSync("tsconfig.json", ${JSON.stringify(body)});\nJS`,
+    `python3 - <<'PY'\nimport tempfile\nd = tempfile.mkdtemp()\nopen(f"{d}/tsconfig.json", "w").write("""${body}""")\nPY`,
     // The same, written on one line, with the function imported, or after a first move into the repository.
     `python3 -c "import os; os.chdir('/tmp/repro'); open('tsconfig.json', 'w').write('''${body}''')"`,
     `python3 - <<'PY'\nfrom os import chdir\nchdir("/tmp/repro")\nopen("tsconfig.json", "w").write("""${body}""")\nPY`,
@@ -1217,5 +1218,37 @@ test("a command that ran after a line was committed did not write the line", () 
     assert.deepEqual(authors(store2, file), ["first"]);
   } finally {
     store2.close();
+  }
+});
+
+test("a path that hangs on a variable is read like a relative name, not like a path from the root", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("hung", "src/timer.ts", `${line}\n`, { repo: true });
+  const file = join(dir, "src/timer.ts");
+  const forms = [
+    `python3 - "$PWD" <<'PY'\nimport sys\nroot = sys.argv[1]\nopen(f"{root}/src/timer.ts", "w").write("${line}\\n")\nPY`,
+    `python3 - "$PWD" <<'PY'\nimport sys\nroot = sys.argv[1]\nopen(root + "/src/timer.ts", "w").write("${line}\\n")\nPY`,
+    `node - "$PWD" <<'JS'\nconst root = process.argv[2];\nrequire("fs").writeFileSync(\`\${root}/src/timer.ts\`, "${line}\\n");\nJS`,
+  ];
+  for (const command of forms) {
+    const store = new Store(":memory:");
+    try {
+      // From another project's directory, nothing ties the variable to this checkout.
+      record(store, "there", { cmds: [{ ts: minute(10), cwd: join(root, "there"), command }] });
+      assert.deepEqual(authors(store, file), [null], command.slice(0, 60));
+      record(store, "here", { cmds: [{ ts: minute(11), cwd: dir, command }] });
+      assert.deepEqual(authors(store, file), ["here"], command.slice(0, 60));
+    } finally {
+      store.close();
+    }
+  }
+  // A path written out from the root is still a full path, and this one is another file.
+  const store = new Store(":memory:");
+  try {
+    const command = `python3 - <<'PY'\nopen("/src/timer.ts", "w").write("${line}\\n")\nPY`;
+    record(store, "rooted", { cmds: [{ ts: minute(10), cwd: dir, command }] });
+    assert.deepEqual(authors(store, file), [null]);
+  } finally {
+    store.close();
   }
 });

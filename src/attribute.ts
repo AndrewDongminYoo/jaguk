@@ -353,6 +353,10 @@ function canMean(text: string, name: string, isOurs: (path: string) => boolean, 
     const word = text.slice(start, at + name.length);
     any = true;
     if (word.startsWith("/")) {
+      // `f"{root}/src/a.ts"`, `${root}/src/a.ts`, `root + "/src/a.ts"`: the path hangs on a value that the text does
+      // not show. It says as much as a relative name does, and whether this checkout is meant is asked elsewhere.
+      const before = text.slice(Math.max(0, start - 24), start);
+      if (/\}$/.test(before) || /\+\s*["'`]$/.test(before)) return true;
       if (isOurs(resolve(word))) return true;
       continue;
     }
