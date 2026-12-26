@@ -28,6 +28,7 @@ Use it to look at the output without reading a real transcript.
 | `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.           |
 | `src/worktrees.ts`   | The worktrees that sessions made with `git worktree add`, read from their commands.     |
 | `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                    |
+| `src/strata.ts`      | The section of `jaguk map`: layers, seams, traces and how thick each is. No I/O.        |
 | `src/map-page.ts`    | The page that `jaguk map` writes: its style, and a script that is kept as plain text.   |
 | `src/demo.ts`        | The invented project. The end-to-end test builds it.                                    |
 
@@ -35,7 +36,8 @@ Use it to look at the output without reading a real transcript.
 
 - There is no runtime dependency. Node 24 runs the `.ts` files through type stripping, so use only syntax that can be erased: no enums, no parameter properties, no namespaces. Import with the `.ts` extension.
 - A wrong author is worse than no author. A change that makes more lines attributable needs a test in `test/precision.test.ts` for a line that must stay unknown.
-- The page of `jaguk map` loads nothing and parses no data as markup. Its script builds nodes with `textContent`, and uses no template literal, because `src/map-page.ts` holds it in one.
+- The page of `jaguk map` loads nothing and parses no data as markup. Its script builds nodes with `textContent`, and uses no template literal, because `src/map-page.ts` holds it in one. The page holds no address at all, not that of a namespace: the end-to-end test looks for one.
+- What the section shows is worked out in `src/strata.ts` and tested there. The page only draws it. A change to how thick a layer is, or to what counts as a layer, belongs in `src/strata.ts` with a test.
 - The index holds private prompts and code. It lives in the cache directory, never in the repository. Do not copy a prompt, a path or a command from a real index into a test, a commit, an issue or a document.
 - Tests use invented transcripts only. A check on real data belongs in a scratch directory, not in `test/`.
 - Text from a transcript, a file or a commit is not safe to print. Print through `print`, `page` or `printJson` in `src/term.ts`, and pass outside text through `safe`, `truncate` or `oneLine`.

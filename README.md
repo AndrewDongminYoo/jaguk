@@ -84,7 +84,7 @@ jaguk demo
 | `jaguk log [rev]`        | Which sessions did each commit come from?                            |
 | `jaguk why [rev]`        | The same for one commit, file by file, with the prompts.             |
 | `jaguk live`             | Which sessions are running now, and where do they collide?           |
-| `jaguk map [dir]`        | One page: every file of the repository, coloured line by line.       |
+| `jaguk map [dir]`        | One page: the repository cut open, with a layer for each session.    |
 | `jaguk session <id>`     | What was one session asked, and what did it change?                  |
 | `jaguk index`            | Update the index and print what it holds.                            |
 | `jaguk demo [dir]`       | Build an invented project to try the commands on.                    |
@@ -196,16 +196,25 @@ Codex keeps no such list, so a Codex session counts as running when its rollout 
 
 ### map
 
-![Every file of the invented project as a building, each floor coloured by the session that wrote the line](docs/map.png)
+![The invented project cut open: three layers of earth over pale stone, with the prompts that left the most lines in the margin](docs/map.jpg)
 
-`jaguk map` writes one page for the whole repository.
-Each building is a file and each floor is a line.
-"who" colours a line by the session that wrote it, and "when" by the time it was written, so the layers of a file show in the order they were laid down.
-Select a session to see only its lines, and point at a floor to read the prompt behind it.
+`jaguk map` writes one page for the whole repository, and the page opens with the repository cut open.
+
+- From left to right is the repository: every file, end to end, in the order of its path.
+- One layer is one session. A session that worked earlier lies lower, and its layer is thicker under the files where it wrote more.
+- The pale stone at the bottom is every line with no session on record.
+- A red mark is a trace: the place where one prompt left the most lines standing. Its sentence is in the margin.
+
+The area of a layer follows the lines of its session that are still in the files.
+A layer needs one hundredth of what is drawn, about six pixels of mean thickness. A session with fewer lines is a seam, a dashed red line where the session lies in the order.
+Stone that is more than half of the lines is cut to three tenths of the drawing, with a break across the wall and the number of lines below it. A repository that is older than its record would otherwise show nothing else.
+The large folds come from where a session wrote. The fine tremor of the lines and the grain of the soil are drawn for the eye.
+
+Under the section, the page lists the layers from the surface down, and then draws every file as a bar, line by line, in the colours of the layers.
+Select a layer to see only its lines, and point at a bar to read the prompt behind a line.
 
 The page is one file that loads nothing: its content security policy forbids every request.
 It holds prompts, so it is written next to the index with the same permissions.
-A link that ends in `#when` opens it coloured by time.
 
 ### session
 
