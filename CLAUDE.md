@@ -20,10 +20,11 @@ Use it to look at the output without reading a real transcript.
 | File                 | Holds                                                                                   |
 | -------------------- | --------------------------------------------------------------------------------------- |
 | `src/scan-*.ts`      | One scanner for each transcript format. A scanner resumes from a byte offset.           |
-| `src/store.ts`       | The SQLite schema and every query. `SCHEMA_VERSION` rebuilds the index when it changes. |
+| `src/store.ts`       | The SQLite schema and every query. `SCHEMA_VERSION` rebuilds or migrates the index when it changes. |
 | `src/indexer.ts`     | The incremental update, and the lock that keeps two processes from storing a range twice. |
 | `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                 |
 | `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.         |
+| `src/shell.ts`       | Reads a command line without running it: here-documents, redirects, `cd`, pipes.        |
 | `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.           |
 | `src/worktrees.ts`   | The worktrees that sessions made with `git worktree add`, read from their commands.     |
 | `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                    |
@@ -39,6 +40,7 @@ Use it to look at the output without reading a real transcript.
 - Tests use invented transcripts only. A check on real data belongs in a scratch directory, not in `test/`.
 - Text from a transcript, a file or a commit is not safe to print. Print through `print`, `page` or `printJson` in `src/term.ts`, and pass outside text through `safe`, `truncate` or `oneLine`.
 - Git only reads. Every call goes through `git()` in `src/git.ts`. Do not add a git call that writes. `src/demo.ts` is the one exception: it builds its own repository.
-- A change to what a scanner extracts, or to a table, needs a higher `SCHEMA_VERSION` in `src/store.ts`.
+- A change to what a scanner extracts, or to a table, needs a higher `SCHEMA_VERSION` in `src/store.ts`. So does a change to how a stored command is read, because its kind is stored with it.
+- A higher `SCHEMA_VERSION` rebuilds the index, and a rebuild loses every session whose transcript is gone. When the tables stay the same and only a value worked out from a stored record changes, add a step to the `Store` constructor that works the value out again, as the step from version 8 does.
 - A new command needs a JSON output and a case in `test/e2e.test.ts`. A new part of the story belongs in `src/demo.ts`, so that the README and the test show the same thing.
 - After a change to the replay or to scripted evidence, break the code on purpose in a copy and check that a test fails.

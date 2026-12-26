@@ -271,7 +271,12 @@ The command or the script must name the file.
 It must be able to write into the file: a redirect whose target is the file, an in-place edit, a script that writes, or a scratch file that the session went on to run or copy. A command that reads or searches the file is credited with nothing, however much of it the command quotes.
 It must concern this checkout: it names the file's path or the checkout's directory, or it ran inside a checkout of the repository.
 It must have run when the line could have been written: after the file's last commit for an uncommitted line, before the commit for a committed one.
-And it must contain the line's text.
+And it must contain the line's text, in the part of the command line that writes: in `sed -i … a.ts && grep 'x' a.ts`, the text that `grep` looked for does not count.
+A script that looks for a line and puts it back, as in `s.replace("a\n", "a\nb\n")`, holds the line once more than the file does. That line was in the file before, so only `b` is credited.
+
+An edit's own patch and git do not always cut a new block out of a file at the same place.
+A function put after another function ends with the same `}` and blank line as the lines right above it, so the block may start one such line earlier or later.
+Where git dates the end of an edit's block before the edit, and leaves as many lines of the same text open beside it, `jaguk` moves the block to where git shows it.
 
 The JSON output carries the evidence for every line, so a caller can decide how much to trust.
 
@@ -314,6 +319,7 @@ Git is only read.
 
 The index keeps a record after its transcript is deleted.
 Claude Code removes old transcripts, so the index can answer for longer than the transcripts can.
+A new version of `jaguk` keeps those records where it can: when only the reading of a stored command changes, the index is brought up to date in place, and the transcripts that are still there are read again at the next run.
 Delete the index to forget: `jaguk index --rebuild` reads again whatever transcripts remain.
 
 ## Limits
@@ -326,6 +332,11 @@ Delete the index to forget: `jaguk index --rebuild` reads again whatever transcr
 - A line shorter than a few characters, such as `}`, is credited by its position among its neighbours. After heavy rewriting by hand, such a line can stay unknown.
 - A shell command is read, not run. A file written into a directory that only the shell knows, such as `cd "$(mktemp -d)"` or a path in a variable from outside the command line, is not taken for this file, and a write that really went to this file through such a path stays unknown.
 - A formatter that changes more than spacing, quotes, commas and parentheses makes a line unknown. `a+b` rewritten as `a + b` is such a change.
+- A Write that a transcript records without its patch, as a subagent's transcript does, holds the whole file. Its lines that are in no revision yet are credited only when an older record of the whole file shows which of them are new. Without one they stay unknown, because a person may have typed them just before the Write.
+- A script that writes the same new line into two files holds the line twice. To `jaguk` that looks like a script that looked for the line, and the line stays unknown in both files.
+- A script that holds a line only to find its place, as in `mark = "a\n"` and an insert after `mark`, is credited with that line when git does not date the line before the script ran. `scripted` says that the text was in a script that could write the file, not that the script was the first to write it.
+- A script that goes to a directory which it does not write out, as in `os.chdir(target)`, is credited only for a file that it names by its full path.
+- A command line with a here-document whose end word cannot be read is credited with nothing.
 - A removed worktree in a sibling directory, such as `repo-feature`, is recognised only when the `git worktree add` that made it is on record with its path written out. A path that came from a variable defined outside that command line is not guessed.
 
 ## Development
