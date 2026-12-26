@@ -192,3 +192,55 @@ test("many words of the allowed size do not add up past the budget of one line",
   assert.ok(total < 600_000, String(total));
   assert.deepEqual(redirectTargets(line), ["out.txt"]);
 });
+
+test("a cd behind a word of the shell's grammar is followed, and one that cannot be read makes the place unknown", () => {
+  const where = (command: string): Array<string | null> => writtenFiles(command, "/repo").map((f) => f.path);
+  assert.deepEqual(where("if cd /tmp/x; then cat > a.txt; fi"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("{ cd /tmp/x; cat > a.txt; }"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("cd -- /tmp/x && cat > a.txt"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("cd -P /tmp/x && cat > a.txt"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("builtin cd /tmp/x && cat > a.txt"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("! cd /tmp/x || cat > a.txt"), ["/tmp/x/a.txt"]);
+  assert.deepEqual(where("for d in /tmp/x /tmp/y; do cd $d; cat > a.txt; done"), [null]);
+  assert.deepEqual(where("D=`mktemp -d`; cd $D; cat > a.txt"), [null]);
+  assert.deepEqual(where("cd /tmp/x /tmp/y; cat > a.txt"), [null]);
+  assert.deepEqual(where("ls | xargs cd; cat > a.txt"), [null]);
+  // A `cd` in a search string is text.
+  assert.deepEqual(where('rg "cd" notes.md; cat > a.txt'), ["/repo/a.txt"]);
+  // A word of the grammar does not hide the program after it.
+  assert.equal(mutatorKind("if true; then sed -i '' s/a/b/ src/a.ts; fi"), "in-place edit");
+  assert.equal(mutatorKind("for f in src/*.ts; do prettier --write $f; done"), "formatter");
+});
+
+test("the end word of a here-document may be quoted, escaped, or more than letters", () => {
+  const inner = "cat > tsconfig.json <<'EOF'\n{}\nEOF";
+  for (const [open, shut] of [
+    ["<<'END-NOTE'", "END-NOTE"],
+    ['<<"END NOTE"', "END NOTE"],
+    ["<<\\END", "END"],
+    ["<<-END.1", "\tEND.1"],
+  ]) {
+    const read = readCommand(`cat > /tmp/notes.md ${open}\nRestore with:\n${inner}\n${shut}\necho done`, "/repo");
+    assert.deepEqual(
+      read.map((s) => [s.argv.join(" "), s.redirects]),
+      [
+        ["cat", ["/tmp/notes.md"]],
+        ["echo done", []],
+      ],
+      open,
+    );
+    assert.equal(read[0]!.bodies[0], `Restore with:\n${inner}\n`, open);
+  }
+  // A here-document that cannot be read leaves its body in the line. Nothing is taken from such a line.
+  assert.deepEqual(readCommand(`cat > /tmp/notes.md <<9\n${inner}\n9`, "/repo"), []);
+  assert.deepEqual(readCommand("cat > /tmp/notes.md << $(word)\nx > y.txt\nEOF", "/repo"), []);
+  // Shifting bits, and text in quotes, is not a here-document.
+  assert.deepEqual(redirectTargets('echo $((1 << 4)) > out.txt; echo "a << b" > b.txt'), ["out.txt", "b.txt"]);
+});
+
+test("a command after a pipe is told from a command after `||`", () => {
+  const piped = (command: string): boolean[] => readCommand(command, "/repo").map((s) => s.piped);
+  assert.deepEqual(piped("echo a | tee b.txt"), [false, true]);
+  assert.deepEqual(piped("echo a || tee b.txt"), [false, false]);
+  assert.deepEqual(piped("echo a && cat x | sort | tee b.txt; ls"), [false, false, true, true, false]);
+});

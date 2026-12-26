@@ -19,6 +19,8 @@ export interface Segment {
   bodies: string[];
   /** The directory that the command runs in, or null when a `cd` before it cannot be followed. */
   dir: string | null;
+  /** The command reads what the command before it printed: it stands after a `|`. */
+  piped: boolean;
 }
 
 interface Token {
@@ -39,12 +41,13 @@ function liftHeredocs(command: string): { line: string; bodies: string[] } {
   const bodies: string[] = [];
   const out: string[] = [];
   const lines = command.split("\n");
-  const start = /(?<!<)<<(?!<)(-?)[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\2/g;
+  // The end word may be quoted, or have a backslash before it, and may hold more than letters: `<<'END-NOTE'`, `<<\EOF`.
+  const start = /(?<!<)<<(?!<)(-?)[ \t]*(?:(["'])([^"'\n]+)\2|\\?([A-Za-z_][^\s"'<>|&;()\\]*))/g;
   for (let i = 0; i < lines.length;) {
     const started: Array<{ word: string; tabs: boolean }> = [];
     out.push(
-      lines[i++]!.replace(start, (_all: string, dash: string, _quote: string, word: string) => {
-        started.push({ word, tabs: dash === "-" });
+      lines[i++]!.replace(start, (_all: string, dash: string, _quote: string, quoted?: string, bare?: string) => {
+        started.push({ word: quoted ?? bare ?? "", tabs: dash === "-" });
         return ` ${MARK}${bodies.length + started.length - 1} `;
       }),
     );
@@ -115,13 +118,17 @@ function tokenize(line: string): Token[] {
         out.push({ type: "redirect", text: "&>", quoted: false });
       } else {
         if (next === c) i++;
-        op(c);
+        op(next === c ? c + c : c);
       }
     } else if (c === "<") {
       if (next === "(") op("<(");
       else if (next === "<" && line[i + 2] === "<") {
         op("<<<");
         i += 2;
+      } else if (next === "<") {
+        // A here-document that `liftHeredocs` could not read. Its body is still in the line.
+        op("<<");
+        i++;
       } else op("<");
     } else if (c === ">") {
       const before: string = word ?? "";
@@ -159,6 +166,22 @@ function tokenize(line: string): Token[] {
 }
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+
+/** Words of the shell's grammar that may stand before a command. */
+const KEYWORDS = new Set([
+  "!",
+  "builtin",
+  "command",
+  "do",
+  "elif",
+  "else",
+  "if",
+  "then",
+  "time",
+  "until",
+  "while",
+  "{",
+]);
 
 /** No path is longer than this. A variable's value that grows past it is not followed. */
 const MAX_EXPANDED = 4096;
@@ -227,28 +250,36 @@ function parseCommand(command: string, cwd: string): Segment[] {
 
   const segments: Segment[] = [];
   let dir: string | null = cwd === "" ? null : cwd;
-  let current: Segment = { argv: [], plain: "", redirects: [], bodies: [], dir };
+  let current: Segment = { argv: [], plain: "", redirects: [], bodies: [], dir, piped: false };
   let plain: string[] = [];
   let expectTarget = false;
   let skipWord = false;
   const outer: Array<string | null> = [];
   let inBackticks = false;
   const close = (): void => {
+    // `if cd x; then cat > f`, `{ cd x; …; }`, `builtin cd x`: the command starts after the shell's own words.
+    while (current.argv.length > 0 && KEYWORDS.has(plain[0]!)) {
+      current.argv.shift();
+      plain.shift();
+    }
     current.plain = plain.join(" ");
     if (current.argv.length > 0 || current.redirects.length > 0) {
       segments.push(current);
-      const [program, target] = current.argv;
-      if (program === "cd" && current.argv.length <= 2) {
-        const to = target === undefined ? null : expand(target);
-        const next = dir === null || to === null || to === "-" ? null : resolveIn(dir, to);
+      const [program, ...rest] = current.argv;
+      if (program === "cd") {
+        const targets = rest.filter((word) => word !== "--" && !/^-[LPe@]+$/.test(word));
+        // `cd` alone, `cd -`, and a variable that came to nothing go to a place that the line does not tell.
+        const to = targets.length === 1 && targets[0] !== "" && targets[0] !== "-" ? targets[0]! : null;
+        const next = dir === null || to === null ? null : resolveIn(dir, to);
         // A directory longer than any path is not one to follow.
         dir = next !== null && next.length <= MAX_EXPANDED ? next : null;
-      } else if (program === "pushd" || program === "popd") {
-        // A directory stack is not followed. What comes after runs in a place that is not known.
+      } else if (program === "pushd" || program === "popd" || plain.includes("cd")) {
+        // A directory stack is not followed, and neither is a `cd` that is not the command itself, as in
+        // `xargs cd`. What comes after runs in a place that is not known.
         dir = null;
       }
     }
-    current = { argv: [], plain: "", redirects: [], bodies: [], dir };
+    current = { argv: [], plain: "", redirects: [], bodies: [], dir, piped: false };
     plain = [];
     expectTarget = false;
     skipWord = false;
@@ -256,6 +287,8 @@ function parseCommand(command: string, cwd: string): Segment[] {
 
   for (const token of tokenize(line)) {
     if (token.type === "op") {
+      // With a here-document's body still in the line, nothing on the line can be told from text.
+      if (token.text === "<<") return [];
       // The word after `<` or `<<<` is input, not an argument.
       if (token.text === "<" || token.text === "<<<") {
         skipWord = true;
@@ -264,6 +297,7 @@ function parseCommand(command: string, cwd: string): Segment[] {
       close();
       // A `cd` inside a subshell or a command substitution ends with it.
       const text = token.text;
+      current.piped = text === "|";
       if (text === "(" || text === "<(" || text === ">(" || (text === "`" && !inBackticks)) {
         if (text === "`") inBackticks = true;
         outer.push(dir);
