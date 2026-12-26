@@ -4,12 +4,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { blameFile } from "../src/attribute.ts";
+import { blameFile, slideToGit } from "../src/attribute.ts";
 import { addedLines, findRepo, status } from "../src/git.ts";
 import { updateIndex } from "../src/indexer.ts";
 import { makeHunks, parseUnifiedDiff, splitLines } from "../src/patch.ts";
 import { replay } from "../src/replay.ts";
-import type { ReplayEvent } from "../src/replay.ts";
+import type { Credit, ReplayEvent } from "../src/replay.ts";
 import { scanClaude } from "../src/scan-claude.ts";
 import { Store } from "../src/store.ts";
 import { mutatorKind, mutatorKinds, redirectTargets } from "../src/suspects.ts";
@@ -662,6 +662,28 @@ test("the ways a session really writes through the shell are credited", () => {
       }),
     ],
     [
+      "a script made and run on a line that also writes another file",
+      (file) => ({
+        cwd: "/elsewhere",
+        command: `cat > ${scratch}/two.py <<'PY'\nopen('${file}', 'w').write("${line}\\n")\nPY\necho started > ${file}.log\npython3 ${scratch}/two.py`,
+      }),
+    ],
+    [
+      "a script that is given a scratch file to write from",
+      (file) => ({
+        cwd: "/elsewhere",
+        command: `python3 ${scratch}/apply.py ${scratch}/lines.txt`,
+        edits: [
+          { ts: minute(8), path: `${scratch}/lines.txt`, content: `${line}\n` },
+          {
+            ts: minute(9),
+            path: `${scratch}/apply.py`,
+            content: `import sys\nopen('${file}', 'w').write(open(sys.argv[1]).read())\n`,
+          },
+        ],
+      }),
+    ],
+    [
       "a scratch file copied into place",
       (file) => ({
         cwd: "/elsewhere",
@@ -777,13 +799,55 @@ test("a script that writes a file of this name from another project's directory 
   } finally {
     store2.close();
   }
+
+  // A script that goes to a directory by its full path writes its relative names there, wherever the command ran.
+  // Where it goes to a directory that only the script knows, a relative name says nothing.
+  const go = (to: string): string =>
+    `python3 - <<'PY'\nimport os\nos.chdir(${to})\nopen("src/timer.ts", "w").write("${line}\\n")\nPY`;
+  const store3 = new Store(":memory:");
+  try {
+    record(store3, "variable", { cmds: [{ ts: minute(10), cwd: dir, command: go("target") }] });
+    record(store3, "other", { cmds: [{ ts: minute(11), cwd: dir, command: go(`"${join(root, "there")}"`) }] });
+    assert.deepEqual(authors(store3, file), [null]);
+    record(store3, "moved", { cmds: [{ ts: minute(12), cwd: join(root, "there"), command: go(`"${dir}"`) }] });
+    assert.deepEqual(authors(store3, file), ["moved"]);
+  } finally {
+    store3.close();
+  }
+
+  // A name joined to this checkout's directory is this file. A scratch file given to a script that writes
+  // something else, and does not name this file, is not what went into this file.
+  const scratch = "/private/tmp/claude-1/s/7/scratchpad";
+  const store4 = new Store(":memory:");
+  try {
+    record(store4, "checker", {
+      edits: [
+        { ts: minute(8), path: `${scratch}/expected.txt`, content: `${line}\n` },
+        {
+          ts: minute(9),
+          path: `${scratch}/compare.py`,
+          content: `import json, sys\njson.dump(open(sys.argv[1]).read() == open(sys.argv[2]).read(), open("/tmp/report.json", "w"))\n`,
+        },
+      ],
+      cmds: [
+        { ts: minute(10), cwd: dir, command: `python3 ${scratch}/compare.py ${scratch}/expected.txt src/timer.ts` },
+      ],
+    });
+    assert.deepEqual(authors(store4, file), [null]);
+    const joined = `python3 - <<'PY'\nimport os\nopen(os.path.join("${dir}", "src/timer.ts"), "w").write("${line}\\n")\nPY`;
+    record(store4, "joined", { cmds: [{ ts: minute(11), cwd: join(root, "there"), command: joined }] });
+    assert.deepEqual(authors(store4, file), ["joined"]);
+  } finally {
+    store4.close();
+  }
 });
 
 test("a rewrite with no record of the file before it is not given the lines that were already there", () => {
   const six = Array.from({ length: 6 }, (_, i) => `export const older${i} = ${i};`).join("\n");
   const now = `${six}\nexport const newer = 7;\n`;
 
-  // In a repository, the commit dates the six lines before the write.
+  // In a repository, the commit dates the six lines before the write. The seventh is in no revision, and with no older
+  // record of the file nothing says whether the write brought it or a person typed it just before.
   const dir = project("dated-by-commit", "src/values.ts", `${six}\n`, { repo: true });
   const file = join(dir, "src/values.ts");
   git(dir, ["add", "-A"]);
@@ -795,7 +859,10 @@ test("a rewrite with no record of the file before it is not given the lines that
     record(store, "sub", {
       edits: [{ ts: Date.now() + 3_600_000, path: file, kind: "update", tool: "Write", content: now }],
     });
-    assert.deepEqual(authors(store, file), [null, null, null, null, null, null, "sub"]);
+    assert.deepEqual(authors(store, file), [null, null, null, null, null, null, null]);
+    // With an older record of the whole file, the seventh line is new.
+    record(store, "nobody", { edits: [{ ts: minute(-10), path: file, kind: "create", content: `${six}\n` }] });
+    assert.deepEqual(authors(store, file).slice(6), ["sub"]);
   } finally {
     store.close();
   }
@@ -825,6 +892,30 @@ test("a file of this name written where the directory cannot be known is not thi
     `cat > "$TMPDIR/repro/tsconfig.json" ${doc}`,
     `pushd /tmp/repro && cat > tsconfig.json ${doc}`,
     `python3 - <<'PY'\nimport os, tempfile\nopen(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w").write("""${body}""")\nPY`,
+    // A `cd` behind a word of the shell's grammar, or with `--`, is still a `cd`.
+    `if cd /tmp/repro; then\n  cat > tsconfig.json ${doc}\nfi`,
+    `{ cd /tmp/repro; cat > tsconfig.json ${doc}\n}`,
+    `for d in /tmp/repro-a /tmp/repro-b; do cd $d; cat > tsconfig.json ${doc}\ndone`,
+    `cd -- /tmp/repro && cat > tsconfig.json ${doc}`,
+    `builtin cd /tmp/repro && cat > tsconfig.json ${doc}`,
+    "D=`mktemp -d`; cd $D; cat > tsconfig.json " + doc,
+    `ls | xargs cd; cat > tsconfig.json ${doc}`,
+    // A script that holds the temporary directory in a name, or goes to another directory.
+    `python3 - <<'PY'\nimport os, tempfile\nd = tempfile.mkdtemp()\nopen(os.path.join(d, "tsconfig.json"), "w").write("""${body}""")\nPY`,
+    `python3 - <<'PY'\nimport os\nos.chdir("/tmp/repro")\nopen("tsconfig.json", "w").write("""${body}""")\nPY`,
+    `node - <<'JS'\nprocess.chdir("/tmp/repro");\nrequire("fs").writeFileSync("tsconfig.json", ${JSON.stringify(body)});\nJS`,
+    // The same, written on one line, with the function imported, or after a first move into the repository.
+    `python3 -c "import os; os.chdir('/tmp/repro'); open('tsconfig.json', 'w').write('''${body}''')"`,
+    `python3 - <<'PY'\nfrom os import chdir\nchdir("/tmp/repro")\nopen("tsconfig.json", "w").write("""${body}""")\nPY`,
+    `python3 - <<'PY'\nimport os\nos.chdir("${dir}")\nos.chdir("/tmp/repro")\nopen("tsconfig.json", "w").write("""${body}""")\nPY`,
+    // A name joined to another directory on its line.
+    `python3 - <<'PY'\nimport os\nopen(os.path.join("/tmp/repro", "tsconfig.json"), "w").write("""${body}""")\nPY`,
+    `python3 - <<'PY'\nfrom pathlib import Path\n(Path("/tmp/repro") / "tsconfig.json").write_text("""${body}""")\nPY`,
+    `node - <<'JS'\nrequire("fs").writeFileSync(require("path").join("/tmp/repro", "tsconfig.json"), ${JSON.stringify(body)});\nJS`,
+    // A command inside the text of a note is text.
+    `cat > /tmp/notes.md <<'END-NOTE'\nRestore the default with:\ncat > tsconfig.json ${doc}\nEND-NOTE`,
+    `cat > /tmp/notes.md <<\\END2\ncat > tsconfig.json ${doc}\nEND2`,
+    `cat > /tmp/notes.md <<9\ncat > tsconfig.json ${doc}\n9`,
   ];
   for (const command of commands) {
     const store = new Store(":memory:");
@@ -928,5 +1019,203 @@ test("a worktree made after cd to another repository is not this repository's", 
     assert.deepEqual(authors(store, join(dir, "src/index.ts")), [null, null, null]);
   } finally {
     store.close();
+  }
+});
+
+test("a line that a command only looked for is not a line that it wrote", () => {
+  const typed = "const typedByHand = readClock();";
+  const added = "const addedByScript = typedByHand + 1;";
+  const dir = project("looked-for", "src/timer.ts", `${typed}\n${added}\n`, { repo: true });
+  const store = new Store(":memory:");
+  try {
+    // The script holds the first line twice: as what it looks for, and as what it puts back.
+    const command = `python3 - <<'PY'\np = "src/timer.ts"\ns = open(p).read()\ns = s.replace("${typed}\\n", "${typed}\\n${added}\\n")\nopen(p, "w").write(s)\nPY`;
+    record(store, "patcher", { cmds: [{ ts: minute(10), cwd: dir, command }] });
+    assert.deepEqual(authors(store, join(dir, "src/timer.ts")), [null, "patcher"]);
+  } finally {
+    store.close();
+  }
+
+  // `grep` reads. What it looked for is not what `sed` wrote on the same line.
+  const start = "export function startTimer(minutes: number): void {}";
+  const dir2 = project("searched", "src/timer.ts", `export const DEFAULT_MINUTES = 4;\n${start}\n`, { repo: true });
+  const store2 = new Store(":memory:");
+  try {
+    const command = `sed -i '' 's/DEFAULT_MINUTES = 3/DEFAULT_MINUTES = 4/' src/timer.ts && grep -nF '${start}' src/timer.ts`;
+    record(store2, "searcher", { cmds: [{ ts: minute(10), cwd: dir2, command }] });
+    assert.deepEqual(authors(store2, join(dir2, "src/timer.ts")), [null, null]);
+  } finally {
+    store2.close();
+  }
+
+  // `sed` changed another file in place. That this file is named later on the line does not make it the one.
+  const fixed = "export const DEFAULT_SECONDS = 180;";
+  const dir4 = project("in-place", "src/timer.ts", `${fixed}\n`, { repo: true });
+  const store4 = new Store(":memory:");
+  try {
+    const sed = (target: string): string => `sed -i '' 's/^.*SECONDS.*$/${fixed}/' ${target} && cat src/timer.ts`;
+    record(store4, "elsewhere", { cmds: [{ ts: minute(10), cwd: dir4, command: sed("src/clock.ts") }] });
+    assert.deepEqual(authors(store4, join(dir4, "src/timer.ts")), [null]);
+    record(store4, "here", { cmds: [{ ts: minute(11), cwd: dir4, command: sed("src/timer.ts") }] });
+    assert.deepEqual(authors(store4, join(dir4, "src/timer.ts")), ["here"]);
+  } finally {
+    store4.close();
+  }
+
+  // What comes through a pipe from `grep` is another file's text. From `echo`, it is the command's own.
+  const dir3 = project("piped", "src/timer.ts", `${start}\n`, { repo: true });
+  const store3 = new Store(":memory:");
+  try {
+    record(store3, "copier", {
+      cmds: [{ ts: minute(10), cwd: dir3, command: `grep -hF '${start}' ../other/src/*.ts | tee src/timer.ts` }],
+    });
+    assert.deepEqual(authors(store3, join(dir3, "src/timer.ts")), [null]);
+    record(store3, "writer", { cmds: [{ ts: minute(11), cwd: dir3, command: `echo '${start}' | tee src/timer.ts` }] });
+    assert.deepEqual(authors(store3, join(dir3, "src/timer.ts")), ["writer"]);
+  } finally {
+    store3.close();
+  }
+});
+
+test("a block that an edit's patch and git cut out differently is credited where git shows it", () => {
+  const one = ["function one() {", "  return 1;", "}", ""];
+  const two = ["function two() {", "  return 2;", "}", ""];
+  const three = ["function three() {", "  return 3;", "}"];
+  const dir = project("slid", "src/steps.ts", `${[...one, ...three].join("\n")}\n`, { repo: true });
+  const file = join(dir, "src/steps.ts");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "by hand"]);
+  writeFileSync(file, `${[...one, ...two, ...three].join("\n")}\n`);
+  // The patch says that the new block starts at the `}` of the first function. Git starts it later.
+  const lines = [
+    " function one() {",
+    "   return 1;",
+    "+}",
+    "+",
+    "+function two() {",
+    "+  return 2;",
+    " }",
+    " ",
+    " function three() {",
+  ];
+  const store = new Store(":memory:");
+  try {
+    // The commit is stamped with the time of this test run, so the edit is put an hour after it.
+    record(store, "editor", {
+      edits: [
+        {
+          ts: Date.now() + 3_600_000,
+          path: file,
+          kind: "update",
+          tool: "Edit",
+          hunks: [{ oldStart: 1, newStart: 1, lines }],
+        },
+      ],
+    });
+    const found = blameFile(store, file).lines;
+    const fresh = found.map((l) => l.sha === null);
+    assert.equal(fresh.filter(Boolean).length, 4);
+    assert.notDeepEqual(fresh.slice(2, 6), [true, true, true, true], "git cut the block where the patch did");
+    assert.deepEqual(
+      found.map((l) => l.edit?.sessionId ?? null),
+      fresh.map((isNew) => (isNew ? "editor" : null)),
+    );
+  } finally {
+    store.close();
+  }
+
+  // A line typed by hand above a block is not the block's because the block ends with the same text.
+  const dir2 = project("not-slid", "src/steps.ts", `${one.join("\n")}\n`, { repo: true });
+  const file2 = join(dir2, "src/steps.ts");
+  git(dir2, ["add", "-A"]);
+  git(dir2, ["commit", "-q", "-m", "by hand"]);
+  writeFileSync(file2, `${[...one, "// see below", "const step = 1;", "// see below"].join("\n")}\n`);
+  const store2 = new Store(":memory:");
+  try {
+    record(store2, "editor", {
+      edits: [
+        {
+          ts: Date.now() + 3_600_000,
+          path: file2,
+          kind: "update",
+          tool: "Edit",
+          hunks: [{ oldStart: 5, newStart: 5, lines: [" // see below", "+const step = 1;", "+// see below"] }],
+        },
+      ],
+    });
+    assert.deepEqual(authors(store2, file2), [null, null, null, null, null, "editor", "editor"]);
+  } finally {
+    store2.close();
+  }
+});
+
+test("a block moves only where git dates its end before the edit and leaves the same lines open beside it", () => {
+  const texts = ["before();", "}", "", "function added() {", "}", "", "after();"];
+  const hour = 3_600_000;
+  const run = (block: number[], fresh: number[], wrote: number | null = 10 * hour): Array<number | null> => {
+    const credit: Array<Credit | null> = texts.map((_, i) =>
+      block.includes(i) ? { edit: 7, evidence: "exact" } : null,
+    );
+    slideToGit(
+      texts,
+      credit,
+      (line) => (fresh.includes(line) ? null : hour),
+      () => wrote,
+    );
+    return credit.map((c) => c?.edit ?? null);
+  };
+  const at = (block: number[]): Array<number | null> => texts.map((_, i) => (block.includes(i) ? 7 : null));
+  // The patch put the block one `}` and one blank line too low, or too high.
+  assert.deepEqual(run([3, 4, 5], [1, 2, 3]), at([1, 2, 3]));
+  assert.deepEqual(run([1, 2, 3], [3, 4, 5]), at([3, 4, 5]));
+  assert.deepEqual(run([3, 4, 5], [2, 3, 4]), at([2, 3, 4]));
+  // Git agrees with the patch, or dates nothing: the block stays.
+  assert.deepEqual(run([3, 4, 5], [3, 4, 5]), at([3, 4, 5]));
+  assert.deepEqual(run([3, 4, 5], [0, 1, 2, 3, 4, 5, 6]), at([3, 4, 5]));
+  // The lines above are as old as the block's end, so they are not the block's either.
+  assert.deepEqual(run([3, 4, 5], [3]), at([3, 4, 5]));
+  // An edit that was made in another checkout has no time in this one's history.
+  assert.deepEqual(run([3, 4, 5], [1, 2, 3], null), at([3, 4, 5]));
+  // A line that is taken already is not open.
+  const credit: Array<Credit | null> = texts.map((_, i) =>
+    i >= 3 && i <= 5 ? { edit: 7, evidence: "exact" } : i === 2 ? { edit: 8, evidence: "exact" } : null,
+  );
+  slideToGit(
+    texts,
+    credit,
+    (line) => (line >= 1 && line <= 3 ? null : hour),
+    () => 10 * hour,
+  );
+  assert.deepEqual(
+    credit.map((c) => c?.edit ?? null),
+    [null, null, 8, 7, 7, 7, null],
+  );
+});
+
+test("a command that ran after a line was committed did not write the line", () => {
+  const line = "export const DEFAULT_MINUTES = 3;";
+  const dir = project("committed-before", "src/timer.ts", `${line}\n`, { repo: true });
+  const file = join(dir, "src/timer.ts");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "by hand"]);
+  // The command wrote the file again with the same text, an hour after the commit. The file's time is after both.
+  const later = new Date(Date.now() + 2 * 3_600_000);
+  utimesSync(file, later, later);
+  const store = new Store(":memory:");
+  try {
+    const command = `cat > src/timer.ts <<'EOF'\n${line}\nEOF`;
+    record(store, "again", { cmds: [{ ts: Date.now() + 3_600_000, cwd: dir, command }] });
+    assert.deepEqual(authors(store, file), [null]);
+  } finally {
+    store.close();
+  }
+  // The same command before the commit is what wrote it.
+  const store2 = new Store(":memory:");
+  try {
+    const command = `cat > src/timer.ts <<'EOF'\n${line}\nEOF`;
+    record(store2, "first", { cmds: [{ ts: Date.now() - 3_600_000, cwd: dir, command }] });
+    assert.deepEqual(authors(store2, file), ["first"]);
+  } finally {
+    store2.close();
   }
 });

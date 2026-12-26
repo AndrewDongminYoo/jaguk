@@ -4,7 +4,7 @@ import { blame, findRepo, repoName } from "./git.ts";
 import type { CommitInfo, Repo } from "./git.ts";
 import { splitLines } from "./patch.ts";
 import { norm, replay } from "./replay.ts";
-import type { Evidence, ReplayEvent } from "./replay.ts";
+import type { Credit, Evidence, ReplayEvent } from "./replay.ts";
 import type { Hunk } from "./types.ts";
 import type { CmdRow, EditMeta, EditRow, Store } from "./store.ts";
 import { readCommand, resolveIn, writtenFiles } from "./shell.ts";
@@ -199,6 +199,57 @@ function wholeWords(line: string, part: string): boolean {
   return false;
 }
 
+/**
+ * Moves a block of lines to where git shows it.
+ * A block that ends with the same lines as the ones right above it, such as a new function put after another one's
+ * `}` and blank line, can be cut out of the file in two ways, and an edit's own patch and git may each choose another.
+ * Then git dates the last lines of the edit's block before the edit, and leaves as many lines of the same text open
+ * right above the block. Those lines are the block's, and the ones at its end were there before.
+ * The same holds the other way round, for a block that starts with the lines that follow it.
+ * `dated` gives the time of the revision that holds a line, or null for a line that is in no revision yet.
+ * `wrote` gives the time of an edit, or null for an edit whose block is not to be moved.
+ */
+export function slideToGit(
+  texts: readonly string[],
+  credit: Array<Credit | null>,
+  dated: (line: number) => number | null,
+  wrote: (edit: number) => number | null,
+): void {
+  for (let first = 0; first < credit.length;) {
+    const edit = credit[first]?.edit;
+    let last = first;
+    while (edit !== undefined && credit[last + 1]?.edit === edit) last++;
+    const ts = edit === undefined ? null : wrote(edit);
+    if (ts !== null) {
+      const older = (line: number): boolean => {
+        const time = dated(line);
+        return time !== null && time + SLACK_MS < ts;
+      };
+      const size = last - first + 1;
+      const fits = (open: number, held: number): boolean =>
+        open >= 0 &&
+        open < credit.length &&
+        credit[open] === null &&
+        texts[open] === texts[held] &&
+        !older(open) &&
+        older(held);
+      let up = 0;
+      while (up < size && fits(first - 1 - up, last - up)) up++;
+      for (let t = 0; t < up; t++) {
+        credit[first - 1 - t] = credit[last - t]!;
+        credit[last - t] = null;
+      }
+      let down = 0;
+      while (up === 0 && down < size && fits(last + 1 + down, first + down)) down++;
+      for (let t = 0; t < down; t++) {
+        credit[last + 1 + t] = credit[first + t]!;
+        credit[first + t] = null;
+      }
+    }
+    first = last + 1;
+  }
+}
+
 /** The lines that a patch adds, when a text is a patch. Its context lines were in the file before it. */
 function addedByPatch(text: string): string {
   if (!/^@@ /m.test(text)) return text;
@@ -292,7 +343,7 @@ function concerns(store: Store, repo: Repo | null, paths: readonly string[], tex
  * Whether a text that names a file called `name` can mean this file.
  * A relative name can. A full path can only when it is one of this file's own.
  */
-function canMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
+function canMean(text: string, name: string, isOurs: (path: string) => boolean, moves?: readonly Move[]): boolean {
   let any = false;
   for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
     let start = at;
@@ -301,51 +352,108 @@ function canMean(text: string, name: string, isOurs: (path: string) => boolean):
     if (next !== undefined && /[\w-]/.test(next)) continue;
     const word = text.slice(start, at + name.length);
     any = true;
-    if (!word.startsWith("/") || isOurs(resolve(word))) return true;
+    if (word.startsWith("/")) {
+      if (isOurs(resolve(word))) return true;
+      continue;
+    }
+    // `os.path.join("/tmp/x", "a.ts")`, `Path("/tmp/x") / "a.ts"`: the name is joined to a directory on its line.
+    const line = text.slice(text.lastIndexOf("\n", at) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
+    const joined = [...line.matchAll(JOINED)].map((m) => m[2]!);
+    if (joined.length > 0) {
+      if (joined.some((dir) => isOurs(resolve(dir, word)))) return true;
+      continue;
+    }
+    // A relative name is read from where the script last went, and from the command's directory before that.
+    const move = moves?.findLast((m) => m.at < at);
+    if (move === undefined || (move.to !== null && isOurs(resolve(move.to, word)))) return true;
   }
   // A script that gets the file's name as an argument does not hold it.
-  return !any;
+  return !any && (moves === undefined || moves.length === 0);
 }
+
+/** A place in a script where it goes to another directory. `to` is null when the directory is not written out. */
+interface Move {
+  at: number;
+  to: string | null;
+}
+
+/** A directory that is written out as the first part of a joined path. */
+const JOINED = /\b(?:join|Path)\(\s*(["'])(\/[^"'\n]*)\1/g;
 
 /** A script that makes a temporary directory may write its files there, under any name. */
 const MAKES_TEMP = /\b(mkdtemp|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTemporaryFile)\b/;
 
-/**
- * `canMean`, without the places where the name is joined to a temporary directory on the same line,
- * as in `open(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w")`.
- */
-function scriptCanMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
-  const lines = text.split("\n");
-  if (!lines.some((line) => line.includes(name))) return canMean(text, name, isOurs);
-  return lines.some((line) => line.includes(name) && !MAKES_TEMP.test(line) && canMean(line, name, isOurs));
-}
+/** A script that goes to another directory writes a relative name there. The directory is known when it is written out. */
+const CHANGES_DIR = /\bchdir\(\s*(?:(["'])(\/[^"'\n]*)\1\s*\))?/g;
 
 /**
- * Whether a command line can have put text into this file.
- * Each simple command of the line is looked at alone, so that `sed -i x other.ts && grep line this.ts` does not count.
+ * `canMean`, without the places where the name is joined to a temporary directory: on the same line, as in
+ * `open(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w")`, or through a name that was given one, as in
+ * `d = tempfile.mkdtemp()` and then `open(os.path.join(d, "tsconfig.json"), "w")`.
+ * In a script that changes its directory, a relative name is read from the directory that it last went to, and
+ * where that one is not written out, as in `os.chdir(target)`, only a full path says which file is meant.
+ */
+function scriptCanMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
+  const moves = [...text.matchAll(CHANGES_DIR)].map((m) => ({ at: m.index, to: m[2] ?? null }));
+  if (moves.length > 0) return canMean(text, name, isOurs, moves);
+  const lines = text.split("\n");
+  if (!lines.some((line) => line.includes(name))) return canMean(text, name, isOurs);
+  const temps = new Set<string>();
+  for (const line of lines) {
+    if (!MAKES_TEMP.test(line)) continue;
+    const given =
+      /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*=(?!=)/.exec(line) ?? /\bas\s+([A-Za-z_]\w*)\s*:/.exec(line);
+    if (given) temps.add(given[1]!);
+  }
+  const inTemp = (line: string): boolean =>
+    MAKES_TEMP.test(line) || (temps.size > 0 && line.split(/\W+/).some((word) => temps.has(word)));
+  return lines.some((line) => line.includes(name) && !inTemp(line) && canMean(line, name, isOurs));
+}
+
+/** Programs that print their own arguments or their own input. */
+const PRINTS = /^(?:(?:sudo|command)\s+)*(?:echo|printf|cat)(\s|$)/;
+
+/**
+ * The text that a command line can have put into this file: what each of its simple commands that can write the
+ * file holds. Each simple command is looked at alone, so that `sed -i x other.ts && grep line this.ts` gives nothing,
+ * and `sed -i x this.ts && grep line this.ts` gives the text of `sed` and not the line that `grep` looked for.
  * `scripts` holds the scratch files that the line may run or copy, by name.
  */
-function canWrite(
+function writtenText(
   command: string,
   cwd: string,
   name: string,
   isOurs: (path: string) => boolean,
   scripts: ReadonlyMap<string, string>,
   depth = 0,
-): boolean {
+): string[] {
+  const out: string[] = [];
   const isThisFile = (segment: Segment, word: string): boolean => {
     if (basename(word) !== name) return false;
     const full = resolveIn(segment.dir, word);
     return full !== null && isOurs(full);
   };
-  for (const segment of readCommand(command, cwd)) {
+  const segments = readCommand(command, cwd);
+  for (const [at, segment] of segments.entries()) {
+    const own = [segment.argv.join(" "), ...segment.bodies];
     // `cat > file`, `cat <<EOF >> file`, `… | tee file`
     const targets = [...segment.redirects];
     if (segment.argv[0] === "tee") targets.push(...segment.argv.slice(1).filter((w) => !w.startsWith("-")));
-    if (targets.some((word) => isThisFile(segment, word))) return true;
+    if (targets.some((word) => isThisFile(segment, word))) {
+      out.push(...own);
+      // `echo "…" | tee file`: the text comes through the pipe, from a command that prints what it holds.
+      for (let i = at; i > 0 && segments[i]!.piped; i--) {
+        const feeder = segments[i - 1]!;
+        if (PRINTS.test(feeder.plain)) out.push(feeder.argv.join(" "), ...feeder.bodies);
+      }
+      continue;
+    }
 
     const kinds = segmentKinds(segment);
-    if (kinds.includes("in-place edit") && segment.argv.some((word) => isThisFile(segment, word))) return true;
+    if (kinds.includes("in-place edit") && segment.argv.some((word) => isThisFile(segment, word))) {
+      out.push(...own);
+      continue;
+    }
 
     const named = [...scripts].filter(([script]) => segment.argv.some((word) => basename(word) === script));
     if (kinds.includes("script")) {
@@ -355,25 +463,49 @@ function canWrite(
       const inline = segment.argv.findIndex((w) => w === "-c" || w === "-e" || w === "--eval");
       const texts = [...segment.bodies, ...named.map(([, text]) => text)];
       if (inline >= 0 && segment.argv[inline + 1] !== undefined) texts.push(segment.argv[inline + 1]!);
+      const writers = new Set<string>();
       for (const text of texts) {
         if (!scriptCanMean(text, name, isOurs)) continue;
         // A shell script writes the way a command line does.
-        if (/^(bash|sh|zsh)$/.test(program)) {
-          if (depth < 2 && canWrite(text, segment.dir ?? cwd, name, isOurs, scripts, depth + 1)) return true;
-        } else if (writes(text)) return true;
+        const wrote = /^(bash|sh|zsh)$/.test(program)
+          ? depth < 2
+            ? writtenText(text, segment.dir ?? cwd, name, isOurs, scripts, depth + 1)
+            : []
+          : writes(text)
+            ? [text]
+            : [];
+        if (wrote.length === 0) continue;
+        out.push(...wrote);
+        writers.add(text);
+      }
+      if (writers.size > 0) {
+        // `python3 scratch/apply.py scratch/new-lines.txt`: the script was given the other file to write from.
+        // Only a script that holds this file's name is known to write this file with what it was given.
+        if ([...writers].some((text) => text.includes(name))) {
+          out.push(...named.map(([, text]) => text).filter((text) => !writers.has(text)));
+        }
+        continue;
       }
     }
+    const copied = named.map(([, text]) => text);
     // `cp scratch/new.ts src/new.ts`: the text comes from a scratch file, and it goes into this file.
     if (named.length > 0 && /^(cp|mv|install|rsync)$/.test(basename(segment.argv[0] ?? ""))) {
       const to = segment.argv.at(-1) ?? "";
       const full = resolveIn(segment.dir, to);
-      if (isThisFile(segment, to) || (full !== null && isOurs(`${full}/${name}`))) return true;
+      if (isThisFile(segment, to) || (full !== null && isOurs(`${full}/${name}`))) {
+        out.push(...copied);
+        continue;
+      }
     }
     // `git apply scratch/fix.patch`
-    if (named.length > 0 && kinds.includes("git") && segment.argv.some((w) => w === "apply" || w === "am")) return true;
+    if (named.length > 0 && kinds.includes("git") && segment.argv.some((w) => w === "apply" || w === "am")) {
+      out.push(...copied);
+    }
   }
-  return false;
+  return out;
 }
+
+const canWrite = (...args: Parameters<typeof writtenText>): boolean => writtenText(...args).length > 0;
 
 /**
  * Credits lines that no Edit or Write wrote to a session that wrote them another way:
@@ -451,31 +583,49 @@ function creditScripted(
       .at(-1);
   };
 
-  for (const cmd of store.writersMentioning(name, until)) {
+  // A scratch file that a command names speaks for the command: it is what the command ran, copied, or read from.
+  const scratchOf = (cmd: CmdRow): EditRow[] => {
     let scripts = sessionScripts.get(cmd.sessionId);
     if (!scripts) sessionScripts.set(cmd.sessionId, (scripts = store.scriptsOfSession(cmd.sessionId)));
-    // A scratch file that the command names speaks for the command: it is what the command ran, or copied.
-    const ran = store.withPayloads(
+    return store.withPayloads(
       scripts.filter((e) => e.ts <= cmd.ts + SLACK_MS && !self.has(e.path) && cmd.command.includes(basename(e.path))),
     );
-    const byName = new Map(ran.map((e) => [basename(e.path), addedByPatch(hunkText(e))]));
+  };
+  const texts = (ran: readonly EditRow[]): Map<string, string> =>
+    new Map(ran.map((e) => [basename(e.path), addedByPatch(hunkText(e))]));
+
+  for (const cmd of store.writersMentioning(name, until)) {
+    const ran = scratchOf(cmd);
+    const byName = texts(ran);
     const text = [cmd.command, ...byName.values()].join("\n");
-    if (canWrite(cmd.command, cmd.cwd, name, isOurs, byName)) {
+    // A file that the line itself fills through a redirect may be a patch script: `cat > scratch/fix.py <<EOF`.
+    // Its text is what the line put into it, without the rest of the line.
+    const made = new Map<string, string>();
+    for (const { word } of writtenFiles(cmd.command, cmd.cwd)) {
+      if (basename(word) === name || made.has(basename(word))) continue;
+      made.set(
+        basename(word),
+        readCommand(cmd.command, cmd.cwd)
+          .filter((s) => s.redirects.includes(word) || (s.argv[0] === "tee" && s.argv.includes(word)))
+          .flatMap((s) => [s.argv.join(" "), ...s.bodies])
+          .join("\n"),
+      );
+    }
+    // The line may go on to run such a script, or a scratch file that an earlier Write made.
+    const wrote = writtenText(cmd.command, cmd.cwd, name, isOurs, new Map([...made, ...byName]));
+    if (wrote.length > 0) {
       if (!concerns(store, repo, paths, text, cmd)) continue;
       for (const e of ran) used.add(e.id);
-      sources.push({ meta: standIn(cmd, "Bash"), text });
+      // Only what the writing commands hold. A line that another command of the line searched for is not written.
+      sources.push({ meta: standIn(cmd, "Bash"), text: [...new Set(wrote)].join("\n") });
       continue;
     }
-    // The command wrote its text into some other file. That file may be a patch script: `cat > scratch/fix.py <<EOF`.
-    // It counts when the same session went on to run it, in this command line or a later one,
+    // The line only made the script. It counts when the same session went on to run it in a later command line,
     // and then the run is what wrote the lines.
-    for (const { word } of writtenFiles(cmd.command, cmd.cwd)) {
-      const scriptName = basename(word);
-      if (scriptName === name) continue;
-      const here = canWrite(cmd.command, cmd.cwd, name, isOurs, new Map([[scriptName, cmd.command]])) ? cmd : undefined;
-      const runner = here ?? runnerOf(scriptName, cmd.command, cmd.sessionId, cmd.ts, cmd.id);
+    for (const [scriptName, script] of made) {
+      const runner = runnerOf(scriptName, script, cmd.sessionId, cmd.ts, cmd.id);
       if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
-      sources.push({ meta: standIn(runner, "script"), text });
+      sources.push({ meta: standIn(runner, "script"), text: script });
       break;
     }
   }
@@ -487,9 +637,22 @@ function creditScripted(
     const text = addedByPatch(hunkText(e));
     const runner = runnerOf(basename(e.path), text, e.sessionId, e.ts);
     if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
-    sources.push({ meta: standIn(runner, "script"), text });
+    // What the run wrote: the script's text, and that of a scratch file which the run gave to the script.
+    const given = new Map([...texts(scratchOf(runner)), [basename(e.path), text]]);
+    const wrote = writtenText(runner.command, runner.cwd, name, isOurs, given);
+    sources.push({ meta: standIn(runner, "script"), text: wrote.length > 0 ? [...new Set(wrote)].join("\n") : text });
   }
   sources.sort((a, b) => b.meta.ts - a.meta.ts);
+
+  // How often the file holds each text.
+  const inFile = new Map<string, number>();
+  for (const l of lines) inFile.set(essence(l.text), (inFile.get(essence(l.text)) ?? 0) + 1);
+  const times = (blob: string, part: string): number => {
+    let n = 0;
+    // The space that ends one copy may start the next.
+    for (let at = blob.indexOf(part); at >= 0; at = blob.indexOf(part, at + part.length - 1)) n++;
+    return n;
+  };
 
   const credited: EditMeta[] = [];
   for (const source of sources) {
@@ -505,6 +668,9 @@ function creditScripted(
     for (const l of remaining) {
       const key = essence(l.text);
       if (key.length < SCRIPTED_MIN || !inWindow(l) || !blob.includes(` ${key} `)) continue;
+      // A script that looks for a line and puts it back, as in `s.replace("a\n", "a\nb\n")`, holds the line once more
+      // than the file does. Such a line was in the file before the script ran.
+      if (times(blob, ` ${key} `) > (inFile.get(key) ?? 0)) continue;
       l.edit = source.meta;
       l.evidence = "scripted";
       any = true;
@@ -606,9 +772,21 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
     }
   }
   const gitBlame = repo && !options.noGit && content !== null ? blame(repo, rel, options.rev) : null;
+  if (gitBlame !== null) {
+    slideToGit(
+      texts,
+      credit,
+      (i) => {
+        const sha = gitBlame.shas[i] ?? null;
+        return sha === null ? null : (gitBlame.commits.get(sha)?.time ?? null);
+      },
+      (edit) => (foreignIds.has(edit) ? null : (byId.get(edit)?.ts ?? null)),
+    );
+  }
   // A Write over an existing file, recorded without a patch, holds every line that was there before it.
   // It is given a line only when no edit with a patch explains the line and the line is newer than the write's
   // starting point: git dates it after the write, or an older record of the whole file does not hold it.
+  // A line that is in no revision yet, in a file with no older record, may have been typed before the write. It stays open.
   // A commit's own added lines (`until` is set) are new by definition.
   for (const rewrite of rewrites) {
     if (!credit.includes(null)) break;
@@ -624,7 +802,7 @@ export function blameFile(store: Store, path: string, options: BlameOptions = {}
         const sha = gitBlame.shas[i] ?? null;
         isNew =
           sha === null
-            ? before === null || !before.has(texts[i]!)
+            ? before !== null && !before.has(texts[i]!)
             : (gitBlame.commits.get(sha)?.time ?? 0) + SLACK_MS >= wrote;
       } else {
         isNew = options.until !== undefined || (before !== null && !before.has(texts[i]!));
