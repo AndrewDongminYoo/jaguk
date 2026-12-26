@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { updateIndex } from "../src/indexer.ts";
@@ -412,4 +413,66 @@ test("an edit that the transcript records only as a call and a plain result is r
     [["/w/late.ts", "create"]],
   );
   assert.equal(later.state.pending, undefined);
+});
+
+test("an index of version 8 reads a transcript that is still there again, and keeps one that is gone", () => {
+  const home = join(dir, "home-8");
+  const project = join(home, "claude", "projects", "-work-app");
+  mkdirSync(project, { recursive: true });
+  const kept = join(project, `${SESSION}.jsonl`);
+  const gone = join(project, "5e551000-0000-4000-8000-000000000002.jsonl");
+  // A long command line with the program behind `then`. Version 8 took it for a reader and stored its first part.
+  const long = `if true; then python3 - <<'PY'\n${"# padding\n".repeat(150)}open("a.ts", "w").write("x")\nPY\nfi`;
+  writeFileSync(
+    kept,
+    `${prompt("2026-01-01T00:00:00Z", "start")}\n${bash("2026-01-01T00:00:01Z", long)}\n${bash("2026-01-01T00:00:02Z", "cat a.ts")}\n`,
+  );
+  writeFileSync(
+    gone,
+    `${prompt("2026-01-02T00:00:00Z", "other")}\n${edited("2026-01-02T00:00:01Z", "/work/app/b.ts")}\n`,
+  );
+  const roots = { claude: join(home, "claude"), codex: join(home, "codex"), cache: join(home, "cache") };
+  const file = join(roots.cache, "index.sqlite");
+  const first = new Store(file);
+  updateIndex(first, roots);
+  first.close();
+
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE cmd SET kind = NULL, command = substr(command, 1, 1000); DELETE FROM mention WHERE kind = 0;");
+  // Here version 8 took `cat` for a writer, and so remembered the file that it names.
+  db.exec("UPDATE cmd SET kind = 'script' WHERE command LIKE 'cat %';");
+  db.exec(
+    "INSERT INTO mention(name, kind, ref_id, source_id) SELECT 'a.ts', 0, id, source_id FROM cmd WHERE kind = 'script';",
+  );
+  db.exec("PRAGMA user_version = 8;");
+  db.close();
+  rmSync(gone);
+
+  const store = new Store(file);
+  try {
+    // Before the next update: the kind is worked out again from what is stored, and nothing is lost.
+    // The name of the file was in the part that version 8 cut off, so the command is not found by it yet.
+    assert.deepEqual(
+      store.db
+        .prepare("SELECT kind, length(command) AS n FROM cmd ORDER BY ts")
+        .all()
+        .map((r) => [r.kind, r.n]),
+      [
+        ["script", 1000],
+        [null, 8],
+      ],
+    );
+    assert.deepEqual(store.writersMentioning("a.ts", Infinity), []);
+    assert.equal(store.editsForPath("/work/app/b.ts").length, 1);
+    updateIndex(store, roots);
+    assert.deepEqual(
+      store.writersMentioning("a.ts", Infinity).map((c) => [c.kind, c.command.length]),
+      [["script", long.length]],
+    );
+    assert.equal(store.counts().prompts, 2);
+    assert.equal(store.editsForPath("/work/app/b.ts").length, 1);
+    assert.equal(updateIndex(store, roots).scanned, 0);
+  } finally {
+    store.close();
+  }
 });

@@ -6,7 +6,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mutatorKind } from "./suspects.ts";
 import type { Agent, EditKind, Hunk, ScanResult, ScanState } from "./types.ts";
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const SCHEMA = `
 CREATE TABLE source(
@@ -178,12 +178,25 @@ export class Store {
     }
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA busy_timeout = 8000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (version !== SCHEMA_VERSION) {
+    const stored = (): number =>
+      (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (stored() !== SCHEMA_VERSION) {
+      // Another process may do this step while this one waits for the lock, so the version is read again inside it.
       this.db.exec("BEGIN IMMEDIATE");
-      for (const t of ["source", "session", "prompt", "edit", "cmd", "mention"])
-        this.db.exec(`DROP TABLE IF EXISTS ${t}`);
-      this.db.exec(SCHEMA);
+      const version = stored();
+      if (version === 8) {
+        // Version 9 reads a command line in another way, and its tables are the same. Only what is worked out from
+        // a stored command changes, so the records stay: the index remembers sessions whose transcripts are gone,
+        // and a rebuild would lose them.
+        this.readCommandsAgain();
+        // Version 8 also cut short a command that it took for a reader. A transcript that is still there is read
+        // again from its start at the next update, and replaces its records. One that is gone keeps them.
+        this.db.prepare("UPDATE source SET mtime = -1, offset = ?").run(Number.MAX_SAFE_INTEGER);
+      } else if (version !== SCHEMA_VERSION) {
+        for (const t of ["source", "session", "prompt", "edit", "cmd", "mention"])
+          this.db.exec(`DROP TABLE IF EXISTS ${t}`);
+        this.db.exec(SCHEMA);
+      }
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       this.db.exec("COMMIT");
     }
@@ -192,6 +205,35 @@ export class Store {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Works out again what kind of command each stored command line is, and which files a command that writes names. */
+  private readCommandsAgain(): void {
+    const update = this.db.prepare("UPDATE cmd SET kind = ? WHERE id = ?");
+    const forget = this.db.prepare("DELETE FROM mention WHERE kind = 0 AND ref_id = ?");
+    const mention = this.db.prepare("INSERT INTO mention(name, kind, ref_id, source_id) VALUES(?, 0, ?, ?)");
+    const rows = this.db.prepare("SELECT id, source_id, command, kind FROM cmd").iterate() as Iterable<{
+      id: number;
+      source_id: number;
+      command: string;
+      kind: string | null;
+    }>;
+    const changed: Array<{ id: number; source: number; command: string; was: string | null; kind: string | null }> = [];
+    for (const row of rows) {
+      let kind: string | null = null;
+      try {
+        kind = mutatorKind(row.command);
+      } catch {
+        // A command line that cannot be read counts as one that only reads.
+      }
+      if (kind !== row.kind)
+        changed.push({ id: row.id, source: row.source_id, command: row.command, was: row.kind, kind });
+    }
+    for (const c of changed) {
+      update.run(c.kind, c.id);
+      if (c.kind === null) forget.run(c.id);
+      else if (c.was === null) for (const name of fileNames(c.command, 60)) mention.run(name, c.id, c.source);
+    }
   }
 
   private q(sql: string): StatementSync {
