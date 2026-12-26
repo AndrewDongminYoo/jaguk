@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Section } from "./strata.ts";
 
 /** Codes for a run of lines that no session wrote. A session's run carries its index, zero or more. */
 export const UNKNOWN = -1;
@@ -7,6 +8,7 @@ export const HISTORY = -2;
 export interface MapSession {
   id: string;
   label: string;
+  /** The colour of the session's layer in the section, and of its lines in the files. */
   colour: string;
   agent: string;
   model: string;
@@ -40,6 +42,8 @@ export interface MapData {
   sessions: MapSession[];
   prompts: string[];
   files: MapFile[];
+  /** The repository cut open: one layer for each session. */
+  section: Section;
 }
 
 /** Evidence codes in a run, and the words the page shows for them. */
@@ -52,117 +56,97 @@ export const EVIDENCE = [
 
 const STYLE = `
 :root {
-  --bg: #0d1014; --panel: #14181e; --ink: #e7eaee; --dim: #8a94a3; --rule: #222932;
-  --history: #2a313b; --unknown: #f0555b; --faded: #1a1f26; --unknown-faded: #4a2326;
-  color-scheme: dark;
-}
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f6f5f1; --panel: #ffffff; --ink: #1c2026; --dim: #69727e; --rule: #e2e3e0;
-    --history: #d3d6d9; --unknown: #d8363d; --faded: #ecebe6; --unknown-faded: #f1cfd0;
-    color-scheme: light;
-  }
+  --paper: #f3ede2; --paper-deep: #eae2d3; --ink: #2b2521; --ink-2: #6b5e53; --ink-3: #9b8d7f; --line: #d9cebc;
+  --seal: #b5402b; --bark: #3d2c22;
+  --history: #ddd2bf; --unknown: #d98a6c; --faded: #ebe4d6; --unknown-faded: #ecd9cf;
+  --serif: "Iowan Old Style", "New York", "Palatino Linotype", AppleMyungjo, "Nanum Myeongjo", "Noto Serif KR", serif;
+  --sans: "Pretendard", "Pretendard Variable", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-[hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; }
-body {
-  margin: 0; background: var(--bg); color: var(--ink);
-  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
-header { padding: 40px 40px 8px; max-width: 1500px; margin: 0 auto; }
-.mark { color: var(--dim); font-size: 13px; letter-spacing: 0.04em; }
-.mark b { color: var(--ink); font-weight: 600; margin-right: 6px; }
-h1 { margin: 6px 0 0; font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -0.02em; text-wrap: balance; }
-h1 span { color: var(--dim); font-weight: 400; }
-#lede { margin: 12px 0 0; max-width: 78ch; color: var(--dim); font-size: 15px; text-wrap: pretty; }
-#lede b { color: var(--ink); font-weight: 600; }
-section, #layout, footer { max-width: 1500px; margin: 0 auto; padding: 0 40px; }
-#sharebar { display: flex; height: 14px; margin-top: 26px; border-radius: 4px; overflow: hidden; background: var(--faded); }
-#sharebar div { height: 100%; min-width: 2px; }
-.caption { display: flex; justify-content: space-between; margin-top: 6px; color: var(--dim); font-size: 12px; }
-#time { margin-top: 30px; }
-#lanes { position: relative; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); background: var(--panel); }
-.lane { position: absolute; height: 7px; border-radius: 3px; min-width: 3px; cursor: pointer; }
-.tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--rule); }
-#layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 36px; margin-top: 34px; align-items: start; }
-@media (max-width: 900px) { #layout { grid-template-columns: 1fr; } header, section, #layout, footer { padding-left: 18px; padding-right: 18px; } }
-aside { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; padding-right: 4px; }
-aside h2, main h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
-.who {
-  display: grid; grid-template-columns: 22px 1fr auto; gap: 2px 8px; width: 100%; padding: 9px 10px; margin: 0 0 6px;
-  border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; text-align: left; cursor: pointer;
-}
-.who:hover { border-color: var(--dim); }
-.who[aria-pressed="true"] { border-color: var(--ink); }
+html { background-color: var(--paper); -webkit-text-size-adjust: 100%; }
+.grain { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
+body { margin: 0; color: var(--ink); font-family: var(--sans); font-size: 16px; line-height: 1.7; -webkit-font-smoothing: antialiased; word-break: keep-all; overflow-wrap: anywhere; }
+main { max-width: 1240px; margin: 0 auto; padding: 0 36px 96px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+p { margin: 0; }
+.mono { font-family: var(--mono); }
+.serif { font-family: var(--serif); }
+
+.cover { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 24px 28px; align-items: center; min-height: min(100vh, 1040px); padding: 40px 0 16px; }
+.kicker { display: flex; align-items: center; gap: 14px; font-size: 13px; font-weight: 600; letter-spacing: .18em; color: var(--ink-2); }
+.seal { width: 44px; height: 44px; flex: none; border-radius: 5px; background: var(--seal); color: var(--paper); display: grid; place-items: center; font-family: var(--serif); font-size: 15px; line-height: 1.05; letter-spacing: 0; text-align: center; }
+h1 { font-family: var(--serif); font-weight: 400; font-size: clamp(44px, 5.2vw, 74px); line-height: 1.14; letter-spacing: -.045em; margin: 22px 0 8px; overflow-wrap: break-word; }
+h1.long { font-size: clamp(34px, 3.7vw, 52px); }
+.byline { font-size: 17px; color: var(--ink-2); }
+.lead { font-size: 19px; line-height: 1.75; margin-top: 28px; max-width: 26em; }
+.how { margin-top: 32px; font-size: 12px; font-weight: 600; letter-spacing: .14em; color: var(--ink-3); }
+.legend { list-style: none; padding: 0; margin: 10px 0 0; border-top: 1px solid var(--line); }
+.legend li { padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 14.5px; line-height: 1.6; color: var(--ink-2); }
+.finding { font-family: var(--serif); font-size: 20px; line-height: 1.7; letter-spacing: -.03em; margin-top: 26px; max-width: 24em; }
+.finding q { margin-top: 10px; padding-left: 14px; border-left: 2px solid var(--seal); font-size: 18px; color: var(--ink-2); quotes: none; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.band { cursor: pointer; }
+.find { display: flex; flex-direction: column; gap: 2px; line-height: 1.45; }
+.find-n { font-family: var(--mono); font-size: 10.5px; letter-spacing: .02em; color: var(--seal); }
+.find-q { font-family: var(--serif); font-size: 14.5px; letter-spacing: -.02em; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 900px) { .cover { grid-template-columns: 1fr; } }
+
+section { padding-top: 56px; }
+.sec-no { font-family: var(--mono); font-size: 12px; letter-spacing: .12em; color: var(--ink-3); }
+h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(30px, 3.4vw, 42px); line-height: 1.2; letter-spacing: -.04em; margin: 4px 0 0; }
+.sec-lead { margin-top: 10px; font-size: 15px; color: var(--ink-2); max-width: 46em; }
+
+#who { margin-top: 18px; border-top: 1px solid var(--line); }
+.who { display: grid; grid-template-columns: 22px 150px minmax(0, 1fr) 76px 250px; gap: 14px; align-items: baseline; width: 100%; padding: 10px 6px; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; font-size: 14.5px; text-align: left; cursor: pointer; }
+.who:hover { background: var(--paper-deep); }
+.who[aria-pressed="true"] { background: var(--paper-deep); box-shadow: inset 3px 0 0 var(--seal); }
 .who:focus-visible, .file:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.swatch { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; color: #0d1014; font-weight: 700; font-size: 11px; }
-.who .name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.who .count { font-size: 12px; color: var(--dim); }
-.who .ask { grid-column: 2 / 4; font-size: 12.5px; color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.who .when { grid-column: 2 / 4; font-size: 11.5px; color: var(--dim); }
-.live { color: #3fb968; }
-.other { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--dim); }
-.other i { width: 18px; height: 18px; border-radius: 5px; flex: none; }
-#pin { margin-top: 14px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); font-size: 12.5px; }
+.swatch { width: 22px; height: 22px; border-radius: 3px; display: grid; place-items: center; align-self: center; font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--ink); }
+.swatch.deep { color: var(--paper); }
+.who .when, .who .name { font-family: var(--mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who .ask { font-family: var(--serif); letter-spacing: -.02em; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who .count { font-family: var(--serif); font-size: 17px; text-align: right; font-variant-numeric: tabular-nums; }
+.live { color: var(--seal); }
+@media (max-width: 900px) { .who { grid-template-columns: 22px minmax(0, 1fr) 76px; } .who .when, .who .name { display: none; } }
+
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 32px; align-items: start; margin-top: 26px; }
+#pin { position: sticky; top: 20px; padding: 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-deep); font-size: 13px; }
 #pin .path { word-break: break-all; color: var(--ink); }
-#pin code { display: block; margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: var(--bg); word-break: break-all; user-select: all; }
-#pin .row { display: flex; justify-content: space-between; gap: 8px; color: var(--dim); margin-top: 3px; }
+#pin code { display: block; margin-top: 8px; padding: 6px 8px; border-radius: 4px; background: var(--paper); word-break: break-all; user-select: all; font-size: 12px; }
+#pin .row { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-2); margin-top: 3px; }
 #city { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 30px 30px; }
 .group { margin: 0; max-width: 100%; display: flex; flex-direction: column; }
-.group h3 { margin: 6px 0 0; width: 0; min-width: 100%; font-size: 11.5px; font-weight: 500; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group h3 { margin: 6px 0 0; width: 0; min-width: 100%; font-size: 11.5px; font-weight: 500; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group h3 b { color: var(--ink); font-weight: 600; }
-.files { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px; min-width: 104px; padding-bottom: 1px; border-bottom: 1px solid var(--rule); }
-.file { width: var(--w, 11px); padding: 0; border: 0; border-radius: 2px 2px 0 0; cursor: pointer; flex: none; background-color: var(--history); }
-.file.dirty { box-shadow: 0 -2px 0 0 #e0b341; }
-.file:hover { filter: brightness(1.25); }
-.head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }
-.head h2 { margin: 0; }
-.modes { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
-.modes button { padding: 4px 12px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 12.5px; cursor: pointer; }
-.modes button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
-.modes button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-#scale { display: flex; align-items: center; gap: 8px; margin: -4px 0 16px; color: var(--dim); font-size: 12px; }
-#scale i { display: block; width: 180px; height: 8px; border-radius: 4px; }
-#tip {
-  position: fixed; z-index: 10; max-width: 420px; padding: 9px 11px; border-radius: 8px; pointer-events: none;
-  background: var(--panel); border: 1px solid var(--dim); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35); font-size: 12.5px;
-}
+.files { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px; min-width: 104px; padding-bottom: 1px; border-bottom: 1px solid var(--bark); }
+.file { width: var(--w, 11px); padding: 0; border: 0; border-radius: 1px 1px 0 0; cursor: pointer; flex: none; background-color: var(--history); }
+.file.dirty { box-shadow: 0 -2px 0 0 var(--seal); }
+.file:hover { filter: brightness(.9); }
+@media (max-width: 900px) { #layout { grid-template-columns: 1fr; } #pin { position: static; } }
+
+#tip { position: fixed; z-index: 5; max-width: 420px; padding: 9px 11px; border-radius: 6px; background: var(--ink); color: var(--paper); font-size: 12.5px; line-height: 1.5; pointer-events: none; box-shadow: 0 6px 24px rgba(43, 37, 33, .28); }
 #tip .t1 { font-weight: 600; word-break: break-all; }
-#tip .t2 { color: var(--dim); margin-top: 2px; }
-#tip .t3 { margin-top: 5px; }
-footer { margin-top: 36px; padding-bottom: 60px; color: var(--dim); font-size: 12px; max-width: 1500px; }
-footer p { margin: 4px 0; max-width: 90ch; }
+#tip .t2 { opacity: .75; margin-top: 2px; }
+#tip .t3 { margin-top: 5px; font-family: var(--serif); }
+[hidden] { display: none !important; }
+footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); max-width: 60em; }
+footer p + p { margin-top: 6px; }
 `;
 
-// This script runs in the page. It builds every node with textContent, so text from a prompt or a path is never parsed as markup.
+// The script builds every node with textContent, so text from a prompt or a path is never parsed as markup.
 // It uses no template literal, so that this file can hold it as plain text.
 const SCRIPT = String.raw`
 (function () {
   "use strict";
   var D = JSON.parse(document.getElementById("data").textContent);
+  var S = D.section;
   var UNKNOWN = -1, HISTORY = -2;
+  var PAPER = "#f3ede2", DEEP = "#eae2d3", INK = "#2b2521", INK2 = "#6b5e53", INK3 = "#9b8d7f", BARK = "#3d2c22", SEAL = "#b5402b";
+  // The namespaces are read from the page itself, so that the page names no address at all.
+  var NS = document.getElementById("section").namespaceURI, XHTML = document.documentElement.namespaceURI;
   var focus = null;
-  var mode = "who";
   var nodes = [];
-  var newest = 0;
-  var seen = Object.create(null);
-  D.files.forEach(function (f) { f.runs.forEach(function (r) { if (r[4] >= 0) { seen[r[4]] = true; if (r[4] > newest) newest = r[4]; } }); });
-  var moments = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
-  var rank = Object.create(null);
-  moments.forEach(function (m, i) { rank[m] = moments.length > 1 ? i / (moments.length - 1) : 1; });
-  // Dark for the oldest line, bright for the newest.
-  var RAMP = [[59, 40, 120], [53, 96, 141], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
-  function shade(t) {
-    var at = t * (RAMP.length - 1);
-    var i = Math.min(Math.floor(at), RAMP.length - 2);
-    var k = at - i;
-    var c = [0, 1, 2].map(function (j) { return Math.round(RAMP[i][j] + (RAMP[i + 1][j] - RAMP[i][j]) * k); });
-    return "rgb(" + c.join(",") + ")";
-  }
-  function ramp(minutes) { return shade(rank[minutes] === undefined ? 1 : rank[minutes]); }
+  var bands = [];
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -170,18 +154,31 @@ const SCRIPT = String.raw`
     if (text !== undefined) e.textContent = text;
     return e;
   }
+  function sv(tag, attrs, parent, text) {
+    var e = document.createElementNS(NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, String(attrs[k])); });
+    if (text !== undefined) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  }
   function num(n) { return n.toLocaleString("en-US"); }
+  function date(ts) { return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" }); }
   function day(ts) {
     var d = new Date(ts);
-    return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " +
-      String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    return date(ts) + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  function f1(n) { return n.toFixed(1); }
+  // A colour is dark when a light letter reads better on it.
+  function deep(colour) {
+    var c = [1, 3, 5].map(function (i) { return parseInt(colour.slice(i, i + 2), 16); });
+    return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 140;
   }
   function paint(run) {
     var code = run[1];
     if (focus !== null && code !== focus) return code === UNKNOWN ? "var(--unknown-faded)" : "var(--faded)";
     if (code === UNKNOWN) return "var(--unknown)";
     if (code === HISTORY) return "var(--history)";
-    return mode === "when" ? ramp(run[4]) : D.sessions[code].colour;
+    return D.sessions[code].colour;
   }
   function gradient(file) {
     var stops = [], at = 0;
@@ -199,37 +196,9 @@ const SCRIPT = String.raw`
     for (var j = 0; j < buttons.length; j++) {
       buttons[j].setAttribute("aria-pressed", String(focus !== null && Number(buttons[j].dataset.code) === focus));
     }
-    var lanes = document.querySelectorAll(".lane");
-    for (var k = 0; k < lanes.length; k++) {
-      lanes[k].style.opacity = focus === null || Number(lanes[k].dataset.code) === focus ? "1" : "0.18";
-    }
+    bands.forEach(function (b) { b.node.setAttribute("opacity", focus === null || b.code === focus ? "1" : "0.28"); });
   }
   function setFocus(code) { focus = focus === code ? null : code; repaint(); }
-
-  // Two ways to colour the same lines: by who wrote them, and by when.
-  var modes = document.getElementById("modes");
-  var scale = document.getElementById("scale");
-  [["who", "who"], ["when", "when"]].forEach(function (m) {
-    var b = el("button", "", m[1]);
-    b.type = "button";
-    b.setAttribute("aria-pressed", String(m[0] === mode));
-    b.addEventListener("click", function () {
-      mode = m[0];
-      var all = modes.querySelectorAll("button");
-      for (var i = 0; i < all.length; i++) all[i].setAttribute("aria-pressed", String(all[i] === b));
-      scale.hidden = mode !== "when";
-      repaint();
-    });
-    modes.appendChild(b);
-  });
-  var bar = el("i");
-  bar.style.background = "linear-gradient(to right, " + [0, 0.25, 0.5, 0.75, 1].map(shade).join(", ") + ")";
-  scale.appendChild(el("span", "", "first edit " + day(D.epoch)));
-  scale.appendChild(bar);
-  scale.appendChild(el("span", "", "last edit " + day(D.epoch + newest * 60000)));
-  // A link that ends in #when opens the page coloured by time.
-  if (location.hash === "#when") modes.querySelectorAll("button")[1].click();
-  document.documentElement.style.setProperty("--w", (D.files.length <= 60 ? 20 : D.files.length <= 220 ? 15 : D.files.length <= 700 ? 11 : 8) + "px");
 
   // Totals.
   var total = 0, unknown = 0, history = 0, bySession = 0;
@@ -239,118 +208,270 @@ const SCRIPT = String.raw`
       if (r[1] === UNKNOWN) unknown += r[0]; else if (r[1] === HISTORY) history += r[0]; else bySession += r[0];
     });
   });
-  var pct = function (n) { return total ? Math.round((n / total) * 100) + "%" : "0%"; };
+  function pct(n) {
+    if (!total || !n) return "0%";
+    var p = (n / total) * 100;
+    return (p < 10 ? (p < 0.1 ? "under 0.1" : p.toFixed(1)) : String(Math.round(p))) + "%";
+  }
+  var N = D.sessions.length;
 
+  // The cover.
   document.title = "jaguk · " + D.repository;
+  document.getElementById("kicker").textContent = (D.repository + " · " + D.branch).toUpperCase();
+  // A long name gets smaller letters, and may break after a mark of punctuation and not inside a word.
   var h1 = document.getElementById("repo");
-  h1.textContent = D.repository + " ";
-  h1.appendChild(el("span", "", "(" + D.branch + ")"));
-  var lede = document.getElementById("lede");
-  var parts = [
-    ["b", num(total) + " lines"], ["", " in " + num(D.files.length) + " files. "],
-    ["b", num(D.sessions.length) + (D.sessions.length === 1 ? " session" : " sessions")],
-    ["", " wrote " + num(bySession) + " of them (" + pct(bySession) + "). "],
-    ["", num(history) + " are in git with no session on record. "],
-    ["", unknown ? num(unknown) + " are not committed, and nothing on record wrote them." : ""]
-  ];
-  parts.forEach(function (p) { lede.appendChild(p[0] ? el(p[0], "", p[1]) : document.createTextNode(p[1])); });
-
-  var share = document.getElementById("sharebar");
-  D.sessions.forEach(function (s, i) {
-    var seg = el("div");
-    seg.style.width = (s.lines / Math.max(total, 1)) * 100 + "%";
-    seg.style.background = s.colour;
-    seg.title = s.label + " · " + num(s.lines) + " lines";
-    share.appendChild(seg);
+  h1.appendChild(document.createTextNode("The section of "));
+  D.repository.split(/(?<=[_.\-\/])/).forEach(function (part, i) {
+    if (i) h1.appendChild(document.createElement("wbr"));
+    h1.appendChild(document.createTextNode(part));
   });
-  [[unknown, "var(--unknown)", "unknown"], [history, "var(--history)", "git history only"]].forEach(function (o) {
-    if (!o[0]) return;
-    var seg = el("div");
-    seg.style.width = (o[0] / Math.max(total, 1)) * 100 + "%";
-    seg.style.background = o[1];
-    seg.title = o[2] + " · " + num(o[0]) + " lines";
-    share.appendChild(seg);
-  });
-  document.getElementById("sharecap").appendChild(el("span", "", "sessions " + pct(bySession)));
-  document.getElementById("sharecap").appendChild(el("span", "", (unknown ? "unknown " + pct(unknown) + " · " : "") + "git history only " + pct(history)));
-
-  // Timeline: one bar for each session, in as few rows as fit.
-  var lanesBox = document.getElementById("lanes");
-  if (D.sessions.length) {
+  if (D.repository.length > 14) h1.className = "long";
+  var byline = document.getElementById("byline");
+  if (N) {
     var t0 = Math.min.apply(null, D.sessions.map(function (s) { return s.first; }));
     var t1 = Math.max.apply(null, D.sessions.map(function (s) { return s.last; }));
-    var span = Math.max(t1 - t0, 60000);
-    var rows = [];
-    var order = D.sessions.map(function (s, i) { return i; }).sort(function (a, b) { return D.sessions[a].first - D.sessions[b].first; });
-    order.forEach(function (i) {
-      var s = D.sessions[i];
-      var left = ((s.first - t0) / span) * 100;
-      var width = Math.max(((s.last - s.first) / span) * 100, 0.4);
-      var row = 0;
-      while (row < rows.length && rows[row] > left - 0.3 && row < 11) row++;
-      rows[row] = left + width;
-      var bar = el("div", "lane");
-      bar.dataset.code = String(i);
-      bar.style.left = Math.min(left, 99.6) + "%";
-      bar.style.width = Math.min(width, 100 - Math.min(left, 99.6)) + "%";
-      bar.style.top = 8 + row * 11 + "px";
-      bar.style.background = s.colour;
-      bar.title = s.label + " · " + s.agent + " " + s.model + " · " + day(s.first) + " → " + day(s.last);
-      bar.addEventListener("click", function () { setFocus(i); });
-      lanesBox.appendChild(bar);
-    });
-    lanesBox.style.height = 16 + Math.max(rows.length, 1) * 11 + "px";
-    for (var q = 1; q < 4; q++) {
-      var tick = el("div", "tick");
-      tick.style.left = q * 25 + "%";
-      lanesBox.appendChild(tick);
-    }
-    var cap = document.getElementById("timecap");
-    cap.appendChild(el("span", "", day(t0)));
-    cap.appendChild(el("span", "", "when each session worked"));
-    cap.appendChild(el("span", "", day(t1)));
+    byline.textContent = (date(t0) === date(t1) ? date(t0) : date(t0) + " – " + date(t1)) + " · " + num(N) + (N === 1 ? " session" : " sessions");
   } else {
-    document.getElementById("time").hidden = true;
+    byline.textContent = "No session on record";
+  }
+  document.getElementById("lede").textContent = num(total) + " lines, cut open. " + (N
+    ? (N === 1 ? "One session" : num(N) + " sessions") + " laid down " + num(bySession) + " of them (" + pct(bySession) + ")" +
+      (S.layers.length > 1 ? ", one layer over another." : ".")
+    : "No session on record wrote a line that is still here.");
+  var finding = document.getElementById("finding");
+  if (S.lead) {
+    var top = D.sessions[S.lead.session];
+    finding.appendChild(document.createTextNode(
+      (S.layers.length > 1 ? "The thickest layer is " : "Its one layer is ") + pct(top.lines) + " of the repository. " +
+      "Its deepest trace is one sentence, with " + num(S.lead.lines) + (S.lead.lines === 1 ? " line" : " lines") + " still standing."));
+    finding.appendChild(el("q", "", D.prompts[S.lead.prompt]));
+  } else {
+    finding.hidden = true;
   }
 
-  // Legend.
+  // The section. The wall is W wide and H high, and every place along it is one of S.bins equal parts of the repository.
+  var X0 = 84, Y0 = 78, W = 566, H = 628, B = S.bins;
+  var svg = document.getElementById("section");
+  var xs = [];
+  for (var b = 0; b < B; b++) xs.push(X0 + ((b + 0.5) * W) / B);
+  // From the bottom up: the stone, then the layers. tops[k][b] and bottoms[k][b] are heights on the page.
+  var stack = [{ thick: S.stone, fill: DEEP, code: HISTORY, grain: "stone" }];
+  var GRAINS = ["dots", "hatch", "dash", "", "cross"];
+  S.layers.forEach(function (l, k) {
+    stack.push({ thick: l.thick, fill: D.sessions[l.session].colour, code: l.session, grain: GRAINS[k % GRAINS.length] });
+  });
+  var tops = stack.map(function () { return []; }), bottoms = stack.map(function () { return []; });
+  for (var c = 0; c < B; c++) {
+    var y = Y0 + H;
+    for (var k = 0; k < stack.length; k++) {
+      var h = stack[k].thick[c] * H;
+      bottoms[k][c] = y;
+      tops[k][c] = y - h;
+      y -= h;
+    }
+  }
+  var surface = tops[stack.length - 1];
+  function along(values) {
+    var points = [[X0, values[0]]];
+    for (var i = 0; i < B; i++) points.push([xs[i], values[i]]);
+    points.push([X0 + W, values[B - 1]]);
+    return points;
+  }
+  function line(points) { return "M" + points.map(function (p) { return f1(p[0]) + "," + f1(p[1]); }).join(" L"); }
+  function band(k) { return line(along(tops[k]).concat(along(bottoms[k]).reverse())) + "Z"; }
+  function groundAt(x) { return surface[Math.min(Math.max(Math.floor(((x - X0) * B) / W), 0), B - 1)]; }
+  var GROUND = line(along(surface));
+
+  var defs = sv("defs", {}, svg);
+  var wobble = sv("filter", { id: "wobble", x: "-5%", y: "-5%", width: "110%", height: "110%" }, defs);
+  sv("feTurbulence", { type: "fractalNoise", baseFrequency: ".018 .05", numOctaves: 2, seed: 7, result: "t" }, wobble);
+  sv("feDisplacementMap", { in: "SourceGraphic", in2: "t", scale: 9, xChannelSelector: "R", yChannelSelector: "G" }, wobble);
+  var soil = sv("filter", { id: "soil" }, defs);
+  sv("feTurbulence", { type: "fractalNoise", baseFrequency: ".9", numOctaves: 2, seed: 3 }, soil);
+  sv("feColorMatrix", { values: "0 0 0 0 .24 0 0 0 0 .17 0 0 0 0 .13 0 0 0 .55 -.14" }, soil);
+  var pebble = sv("filter", { id: "pebble" }, defs);
+  sv("feTurbulence", { type: "fractalNoise", baseFrequency: ".035 .09", numOctaves: 3, seed: 11 }, pebble);
+  sv("feColorMatrix", { values: "0 0 0 0 .24 0 0 0 0 .17 0 0 0 0 .13 0 0 0 1.5 -.82" }, pebble);
+  sv("path", { d: GROUND + "V" + (Y0 + H) + "H" + X0 + "Z" }, sv("clipPath", { id: "wall" }, defs));
+  // The grain of a layer has the ink that shows on the layer's own colour.
+  stack.forEach(function (s, k) {
+    if (!s.grain) return;
+    var ink = k > 0 && deep(s.fill) ? PAPER : BARK;
+    var size = { dots: [9, 9], hatch: [8, 8], dash: [16, 7], cross: [12, 12], stone: [58, 38] }[s.grain];
+    var attrs = { id: "g" + k, width: size[0], height: size[1], patternUnits: "userSpaceOnUse" };
+    if (s.grain === "hatch") attrs.patternTransform = "rotate(38)";
+    var p = sv("pattern", attrs, defs);
+    if (s.grain === "dots") {
+      sv("circle", { cx: 2, cy: 2, r: 0.95, fill: ink }, p);
+      sv("circle", { cx: 6.5, cy: 6.5, r: 0.95, fill: ink }, p);
+    } else {
+      var d = { hatch: "M0 0V8", dash: "M1 3.5H8", cross: "M3 6H9M6 3V9", stone: "M3 11l11-5 13 4 10-6M27 29l12-6 11 5M2 30l9 4M40 12l8 3" }[s.grain];
+      sv("path", { d: d, stroke: ink, "stroke-width": 1.1, fill: "none", "stroke-linecap": "round" }, p);
+    }
+    s.opacity = k === 0 ? 0.42 : ink === PAPER ? 0.26 : 0.3;
+  });
+
+  // A tape across the top of the trench, with a mark where each directory begins.
+  var TAPE = Y0 - 12;
+  var pegs = sv("g", { class: "mono", "font-size": 10.5, fill: INK2 }, svg);
+  sv("path", { d: "M" + (X0 - 26) + " " + TAPE + "H" + (X0 + W + 26), stroke: INK3, "stroke-width": 0.9, fill: "none" }, pegs);
+  S.pegs.forEach(function (peg, i) {
+    var x1 = X0 + peg.at * W;
+    var x2 = X0 + (i + 1 < S.pegs.length ? S.pegs[i + 1].at : 1) * W;
+    sv("path", { d: "M" + f1(x1) + " " + (TAPE - 6) + "V" + (TAPE + 6), stroke: BARK, "stroke-width": 1.2 }, pegs);
+    if (x2 - x1 > 40) {
+      var name = peg.name.length > 22 ? peg.name.slice(0, 21) + "…" : peg.name;
+      sv("text", { transform: "translate(" + f1((x1 + x2) / 2) + " " + (TAPE - 9) + ") rotate(-34)" }, pegs, name);
+    }
+  });
+
+  var wall = sv("g", { "clip-path": "url(#wall)" }, svg);
+  sv("rect", { x: X0, y: Y0 - 20, width: W, height: H + 20, fill: stack[stack.length - 1].fill }, wall);
+  var beds = sv("g", { filter: "url(#wobble)" }, wall);
+  stack.forEach(function (s, k) {
+    var g = sv("g", { class: "band" }, beds);
+    var session = s.code >= 0 ? D.sessions[s.code] : null;
+    sv("title", {}, g, session
+      ? session.label + " · " + session.agent + " " + session.model + " · " + num(session.lines) + " lines"
+      : num(S.stoneLines) + " lines with no session on record");
+    sv("path", { d: band(k), fill: s.fill }, g);
+    if (s.grain) sv("path", { d: band(k), fill: "url(#g" + k + ")", opacity: s.opacity }, g);
+    g.addEventListener("click", function () { setFocus(s.code); });
+    bands.push({ node: g, code: s.code });
+  });
+  stack.forEach(function (s, k) {
+    sv("path", { d: line(along(tops[k])), fill: "none", stroke: BARK, "stroke-opacity": 0.78, "stroke-width": 1.25 }, beds);
+  });
+  // A seam: a session with too few lines for a layer, as a line where it lies in the order.
+  S.seams.forEach(function (seam) {
+    sv("path", { d: line(along(tops[seam.over])), fill: "none", stroke: SEAL, "stroke-opacity": 0.75, "stroke-width": 1, "stroke-dasharray": "5 4" }, beds);
+  });
+  sv("rect", { x: X0, y: Y0 - 20, width: W, height: H + 20, filter: "url(#soil)", opacity: 0.5, "pointer-events": "none" }, wall);
+  sv("rect", { x: X0, y: Y0 - 20, width: W, height: H + 20, filter: "url(#pebble)", opacity: 0.28, "pointer-events": "none" }, wall);
+  // Where the stone goes deeper than the drawing, the wall is broken, as a section drawing breaks a long part.
+  if (S.cut > 0) {
+    var by = Y0 + H - 30, zig = [];
+    for (var z = 0; z <= 28; z++) zig.push([X0 + (z * W) / 28, by + (z % 2 ? -5 : 5)]);
+    var lower = zig.map(function (p) { return [p[0], p[1] + 11]; });
+    sv("path", { d: line(zig.concat(lower.reverse())) + "Z", fill: PAPER }, wall);
+    sv("path", { d: line(zig), fill: "none", stroke: BARK, "stroke-width": 1.2 }, wall);
+    sv("path", { d: line(lower.reverse()), fill: "none", stroke: BARK, "stroke-width": 1.2 }, wall);
+  }
+
+  // The cut: two sides and a floor. The top is the ground.
+  sv("path", { d: "M" + X0 + " " + f1(surface[0]) + "V" + (Y0 + H) + "H" + (X0 + W) + "V" + f1(surface[B - 1]), fill: "none", stroke: BARK, "stroke-width": 2.6, "stroke-linejoin": "round" }, svg);
+  sv("path", { d: GROUND, fill: "none", stroke: BARK, "stroke-width": 2.2, "stroke-linejoin": "round" }, svg);
+  sv("path", { d: "M" + (X0 - 26) + " " + f1(surface[0]) + "H" + X0 + "M" + (X0 + W) + " " + f1(surface[B - 1]) + "h26", stroke: BARK, "stroke-width": 1.4 }, svg);
+  var grass = "";
+  for (var gx = X0 + 5; gx < X0 + W; gx += 11) grass += "M" + gx + " " + f1(groundAt(gx)) + "l-2.5 -5M" + (gx + 4) + " " + f1(groundAt(gx)) + "l1 -6";
+  sv("path", { d: grass, stroke: INK2, "stroke-width": 0.9, opacity: 0.8, fill: "none" }, svg);
+
+  // The column at the left wall: each layer where it meets the wall, with its letter and the day it began.
+  var marks = [];
+  for (var m = stack.length - 1; m >= 1; m--) {
+    var s = D.sessions[stack[m].code];
+    marks.push({ y: (tops[m][0] + bottoms[m][0]) / 2, label: s.label, when: date(s.first) });
+  }
+  S.seams.forEach(function (seam) {
+    var s = D.sessions[seam.session];
+    marks.push({ y: tops[seam.over][0], label: s.label, when: date(s.first), seam: true });
+  });
+  if (S.stoneLines) marks.push({ y: (tops[0][0] + bottoms[0][0]) / 2, label: "·", when: "no record" });
+  marks.sort(function (a, b) { return a.y - b.y; });
+  var column = sv("g", { class: "mono", "font-size": 10.5, "text-anchor": "end" }, svg);
+  var slot = Y0 + 4;
+  marks.forEach(function (mark) {
+    var ly = Math.max(slot, mark.y);
+    slot = ly + 15;
+    sv("path", { d: "M" + X0 + " " + f1(mark.y) + "L" + (X0 - 9) + " " + f1(ly) + "H" + (X0 - 14), fill: "none", stroke: mark.seam ? SEAL : INK3, "stroke-width": 0.9 }, column);
+    var text = sv("text", { x: X0 - 18, y: f1(ly + 3.6), fill: INK2 }, column, mark.when + " ");
+    sv("tspan", { fill: mark.seam ? SEAL : INK, "font-weight": 700 }, text, mark.label);
+  });
+
+  // The traces: where a prompt left the most lines, with a leader to its sentence in the margin.
+  var traces = S.traces.map(function (t) {
+    var k = t.layer + 1;
+    return { x: xs[t.bin], y: (tops[k][t.bin] + bottoms[k][t.bin]) / 2, lines: t.lines, session: D.sessions[t.session], text: D.prompts[t.prompt] };
+  }).sort(function (a, b) { return a.y - b.y; });
+  var LX = X0 + W + 40, at = Y0 + 30;
+  traces.forEach(function (t, i) {
+    t.ly = Math.max(at, Math.min(t.y - 18, Y0 + H - 70 * (traces.length - i)));
+    at = t.ly + 70;
+  });
+  // A leader runs from the mark to the wall's edge at the height of its sentence. Leaders that cross each other
+  // say less than none, and then the numbers alone tie a mark to its sentence.
+  function crosses(a, b) {
+    var ex = X0 + W + 16;
+    var side = function (p, q, r) { return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); };
+    var a1 = [a.x, a.y], a2 = [ex, a.ly + 12], b1 = [b.x, b.y], b2 = [ex, b.ly + 12];
+    return side(a1, a2, b1) * side(a1, a2, b2) < 0 && side(b1, b2, a1) * side(b1, b2, a2) < 0;
+  }
+  var tangled = traces.some(function (a, i) { return traces.slice(i + 1).some(function (b) { return crosses(a, b); }); });
+  traces.forEach(function (t, i) {
+    var ly = t.ly;
+    if (!tangled) sv("path", { d: "M" + f1(t.x) + " " + f1(t.y) + "L" + (X0 + W + 16) + " " + f1(ly + 12) + "H" + (LX - 8), fill: "none", stroke: SEAL, "stroke-width": 1, "stroke-opacity": 0.8 }, svg);
+    sv("circle", { cx: f1(t.x), cy: f1(t.y), r: 7.5, fill: SEAL, stroke: PAPER, "stroke-width": 1.6 }, svg);
+    sv("text", { x: f1(t.x), y: f1(t.y + 3.6), "text-anchor": "middle", class: "mono", "font-size": 9.5, "font-weight": 700, fill: PAPER }, svg, String(i + 1));
+    var box = sv("foreignObject", { x: LX, y: f1(ly), width: 900 - LX - 6, height: 66 }, svg);
+    var find = document.createElementNS(XHTML, "div");
+    find.className = "find";
+    var head = document.createElementNS(XHTML, "span");
+    head.className = "find-n";
+    head.textContent = (i + 1) + " · " + num(t.lines) + (t.lines === 1 ? " line" : " lines") + " · layer " + t.session.label;
+    var said = document.createElementNS(XHTML, "span");
+    said.className = "find-q";
+    said.textContent = "“" + t.text + "”";
+    find.appendChild(head);
+    find.appendChild(said);
+    box.appendChild(find);
+  });
+  var under = sv("g", { class: "mono", "font-size": 11, fill: INK3 }, svg);
+  sv("text", { x: X0, y: Y0 + H + 26 }, under, S.cut > 0 ? num(S.cut) + " more lines of stone lie below the break" : "the stone is drawn to scale");
+  sv("text", { x: X0 + W, y: Y0 + H + 26, "text-anchor": "end" }, under, num(total) + " lines, end to end");
+  svg.setAttribute("aria-label", "The section of " + D.repository + ": " + S.layers.length + " layers over the lines with no session on record");
+
+  // The layers, from the surface down.
   var legend = document.getElementById("who");
-  D.sessions.forEach(function (s, i) {
+  var seamOf = Object.create(null);
+  S.seams.forEach(function (seam) { seamOf[seam.session] = true; });
+  D.sessions.map(function (s, i) { return i; }).sort(function (a, b) { return D.sessions[b].first - D.sessions[a].first; }).forEach(function (i) {
+    var s = D.sessions[i];
     var b = el("button", "who");
     b.type = "button";
     b.dataset.code = String(i);
     b.setAttribute("aria-pressed", "false");
-    var sw = el("span", "swatch", s.label);
+    var sw = el("span", "swatch" + (deep(s.colour) ? " deep" : ""), s.label);
     sw.style.background = s.colour;
     b.appendChild(sw);
-    var name = el("span", "name mono", s.agent + (s.model ? " " + s.model : "") + " · " + s.id.slice(0, 8));
-    b.appendChild(name);
-    b.appendChild(el("span", "count mono", num(s.lines) + " · " + pct(s.lines)));
-    if (s.prompts.length) b.appendChild(el("span", "ask", "“" + D.prompts[s.prompts[0]] + "”"));
-    var when = el("span", "when", day(s.first) + " → " + day(s.last));
-    if (s.live) { when.appendChild(document.createTextNode("  ")); when.appendChild(el("span", "live", "● live")); }
+    var when = el("span", "when", date(s.first) === date(s.last) ? date(s.first) : date(s.first) + " – " + date(s.last));
+    if (s.live) { when.appendChild(document.createTextNode(" ")); when.appendChild(el("span", "live", "● live")); }
     b.appendChild(when);
+    b.appendChild(el("span", "ask", s.prompts.length && D.prompts[s.prompts[0]].trim() ? "“" + D.prompts[s.prompts[0]] + "”" : "no prompt on record"));
+    b.appendChild(el("span", "count", num(s.lines)));
+    b.appendChild(el("span", "name", s.agent + (s.model ? " " + s.model : "") + " · " + s.id.slice(0, 8) + (seamOf[i] ? " · a seam" : "")));
     b.addEventListener("click", function () { setFocus(i); });
     legend.appendChild(b);
   });
-  [[UNKNOWN, unknown, "var(--unknown)", "unknown hand: not committed, nothing on record wrote it"],
-   [HISTORY, history, "var(--history)", "git history only: committed, no session on record"]].forEach(function (o) {
+  [[UNKNOWN, unknown, "var(--unknown)", "?", "not committed", "an unknown hand: nothing on record wrote these lines"],
+   [HISTORY, history, "var(--history)", "·", "before the record", "in git, with no session on record"]].forEach(function (o) {
     if (!o[1]) return;
     var row = el("button", "who");
     row.type = "button";
     row.dataset.code = String(o[0]);
     row.setAttribute("aria-pressed", "false");
-    var sw = el("span", "swatch", o[0] === UNKNOWN ? "?" : "·");
+    var sw = el("span", "swatch", o[3]);
     sw.style.background = o[2];
     row.appendChild(sw);
-    row.appendChild(el("span", "name", o[3].split(":")[0]));
-    row.appendChild(el("span", "count mono", num(o[1]) + " · " + pct(o[1])));
-    row.appendChild(el("span", "ask", o[3].split(": ")[1]));
+    row.appendChild(el("span", "when", o[4]));
+    row.appendChild(el("span", "ask", o[5]));
+    row.appendChild(el("span", "count", num(o[1])));
+    row.appendChild(el("span", "name", pct(o[1])));
     row.addEventListener("click", function () { setFocus(o[0]); });
     legend.appendChild(row);
   });
 
-  // The city: one building for each file, grouped by directory.
+  // Every file, line by line: one bar for each file, grouped by directory.
+  document.documentElement.style.setProperty("--w", (D.files.length <= 60 ? 20 : D.files.length <= 220 ? 15 : D.files.length <= 700 ? 11 : 8) + "px");
   var city = document.getElementById("city");
   var groups = Object.create(null);
   var orderOf = [];
@@ -492,38 +613,45 @@ export function renderMapPage(data: MapData): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<header>
-  <div class="mark"><b>자국</b>jaguk map</div>
-  <h1 id="repo"></h1>
-  <p id="lede"></p>
-</header>
-<section>
-  <div id="sharebar"></div>
-  <div class="caption" id="sharecap"></div>
-</section>
-<section id="time">
-  <div id="lanes"></div>
-  <div class="caption" id="timecap"></div>
-</section>
-<div id="layout">
-  <aside>
-    <h2>Who wrote it</h2>
-    <div id="who"></div>
-    <div id="pin" hidden></div>
-  </aside>
-  <main>
-    <div class="head"><h2>Every file, line by line</h2><div class="modes" id="modes" role="group" aria-label="Colour by"></div></div>
-    <div id="scale" hidden></div>
-    <div id="city"></div>
-  </main>
+<svg class="grain" aria-hidden="true"><defs><filter id="paper-noise"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 .36 0 0 0 0 .28 0 0 0 0 .2 0 0 0 .09 0"/></filter><pattern id="paper" width="220" height="220" patternUnits="userSpaceOnUse"><rect width="220" height="220" filter="url(#paper-noise)"/></pattern></defs><rect width="100%" height="100%" fill="url(#paper)"/></svg>
+<main>
+<div class="cover">
+  <div>
+    <div class="kicker"><span class="seal">자<br>국</span><span id="kicker"></span></div>
+    <h1 id="repo"></h1>
+    <p class="byline" id="byline"></p>
+    <p class="lead" id="lede"></p>
+    <p class="how">HOW TO READ IT</p>
+    <ul class="legend">
+      <li>From left to right is the repository: every file, end to end, in the order of its path.</li>
+      <li>One layer is one session, and a lower one worked earlier. It is thicker under the files where it wrote more. The pale stone at the bottom is every line with no session on record.</li>
+      <li>A red mark is a trace: the place where one prompt left the most lines standing. A dashed red line is a session with too few lines for a layer.</li>
+    </ul>
+    <p class="finding" id="finding"></p>
+  </div>
+  <div><svg id="section" viewBox="0 0 900 760" role="img"></svg></div>
 </div>
+<section>
+  <p class="sec-no">01</p>
+  <h2>The layers, from the surface down</h2>
+  <p class="sec-lead">Select a layer, here or in the section, to see only its lines in the files below. Press Escape to clear.</p>
+  <div id="who"></div>
+</section>
+<section>
+  <p class="sec-no">02</p>
+  <h2>Every file, line by line</h2>
+  <p class="sec-lead">Each bar is a file, and its height is its lines, in the colour of the layer that wrote them. A file of more than 640 lines is drawn at the height of 640, to scale. A red roof marks a file with uncommitted changes. Select a bar to get the command that shows the file line by line.</p>
+  <div id="layout">
+    <div id="city"></div>
+    <div id="pin" hidden></div>
+  </div>
+</section>
 <div id="tip" hidden></div>
 <footer>
-  <p>Each building is a file, and each floor is a line. A block is a directory, with its line count under it. A file of more than 640 lines is drawn at the height of 640, to scale. A yellow roof marks a file with uncommitted changes.</p>
-  <p>"who" colours a line by the session that wrote it. "when" colours it by the time it was written, dark for the oldest and bright for the newest.</p>
-  <p>Select a session to see only its lines. Select a building to get the command that shows the file line by line. Press Escape to clear.</p>
+  <p>The area of a layer follows the lines of its session that are still in the files. The large folds come from where the session wrote. The fine tremor of the lines and the grain of the soil are drawn for the eye.</p>
   <p>This page holds prompts from private sessions. It makes no network request.</p>
 </footer>
+</main>
 <script type="application/json" id="data">${embed({ ...data, evidence: EVIDENCE })}</script>
 <script>${SCRIPT}</script>
 </body>

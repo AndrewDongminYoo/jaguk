@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { renderMapPage } from "../src/map-page.ts";
+import { buildSection } from "../src/strata.ts";
 import { readCommand, writtenFiles } from "../src/shell.ts";
 import { mutatorKind, mutatorKinds, redirectTargets } from "../src/suspects.ts";
 
@@ -161,6 +162,7 @@ test("the page keeps text from a prompt or a path out of its markup", () => {
     ],
     prompts: ["</script><script>alert(3)</script><!-- & \u2028"],
     files: [{ path: "src/<img src=x onerror=alert(4)>.ts", lines: 1, dirty: false, runs: [[1, 0, 0, 0, 0]] }],
+    section: buildSection([{ path: "src/<img src=x onerror=alert(4)>.ts", runs: [[1, 0, 0, 0, 0]] }], [{ first: 0 }]),
   });
   const data = /<script type="application\/json" id="data">(.*?)<\/script>/s.exec(html)![1]!;
   assert.doesNotMatch(data, /[<>&\u2028\u2029]/);

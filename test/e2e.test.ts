@@ -238,6 +238,22 @@ test("map gives every line of the repository a session, the unknown mark or git 
   const first = byPath["src/chime.ts"].runs[0];
   assert.match(m.prompts[first[2]], /^Play a chime/);
 
+  // The section has a layer for each session with enough lines, the oldest at the bottom, and every line is in it.
+  const inLayers = [...m.section.layers, ...m.section.seams];
+  assert.deepEqual(
+    inLayers.map((l: { session: number }) => l.session).sort(),
+    m.sessions.map((_: unknown, i: number) => i),
+  );
+  const began = m.section.layers.map((l: { session: number }) => m.sessions[l.session].first);
+  assert.deepEqual(
+    began,
+    [...began].sort((a: number, b: number) => a - b),
+  );
+  const lines = m.files.reduce((n: number, f: { lines: number }) => n + f.lines, 0);
+  assert.equal(inLayers.reduce((n: number, l: { lines: number }) => n + l.lines, 0) + m.section.stoneLines, lines);
+  for (const s of m.sessions) assert.match(s.colour, /^#[0-9a-f]{6}$/);
+  assert.match(m.prompts[m.section.lead.prompt], /\w/);
+
   // The page is one file that asks the network for nothing.
   const out = join(root, "map.html");
   const r = run(["map", "--out", out]);

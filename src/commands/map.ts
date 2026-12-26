@@ -7,6 +7,7 @@ import type { Context } from "../context.ts";
 import { findRepo, git, repoName, status } from "../git.ts";
 import { HISTORY, UNKNOWN, renderMapPage } from "../map-page.ts";
 import type { MapData, MapFile } from "../map-page.ts";
+import { buildSection, tone } from "../strata.ts";
 import type { Evidence } from "../replay.ts";
 import type { EditMeta } from "../store.ts";
 import { bold, dim, oneLine, plural, print, printJson, safe, tilde } from "../term.ts";
@@ -19,13 +20,6 @@ const MAX_FILES = 3000;
 const MAX_BYTES = 512 << 10;
 
 const EVIDENCE_CODE: Record<Evidence, number> = { exact: 0, shifted: 0, restyled: 1, elsewhere: 2, scripted: 3 };
-
-/** Colours that stay apart from each other however many sessions there are: steps of the golden angle around the wheel. */
-function sessionColour(index: number): string {
-  const hue = Math.round((205 + index * 137.508) % 360);
-  const light = [60, 68, 52][index % 3];
-  return `hsl(${hue} 70% ${light}%)`;
-}
 
 export interface MapArgs {
   dir: string;
@@ -166,7 +160,7 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
     sessions: list.map((a, i) => ({
       id: a.sessionId,
       label: a.label,
-      colour: sessionColour(i),
+      colour: "",
       agent: a.session?.agent ?? "claude",
       model: modelName([...a.models][0] ?? a.session?.model),
       first: a.session?.firstTs || a.firstTs,
@@ -181,7 +175,15 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
     })),
     prompts,
     files,
+    section: { bins: 0, cut: 0, stoneLines: 0, stone: [], layers: [], seams: [], traces: [], lead: null, pegs: [] },
   };
+  data.section = buildSection(data.files, data.sessions);
+  // A session has the colour of its layer. A seam has the colour of the layer that it lies on.
+  const layers = data.section.layers;
+  layers.forEach((l, k) => (data.sessions[l.session]!.colour = tone(k, layers.length)));
+  for (const seam of data.section.seams) {
+    data.sessions[seam.session]!.colour = tone(Math.max(seam.over - 1, 0), Math.max(layers.length, 1));
+  }
 
   if (args.json) {
     printJson(data);
