@@ -444,7 +444,7 @@ test("an index of version 8 reads a transcript that is still there again, and ke
   db.exec(
     "INSERT INTO mention(name, kind, ref_id, source_id) SELECT 'a.ts', 0, id, source_id FROM cmd WHERE kind = 'script';",
   );
-  db.exec("PRAGMA user_version = 8;");
+  db.exec("DROP INDEX edit_source; DROP INDEX cmd_source; PRAGMA user_version = 8;");
   db.close();
   rmSync(gone);
 
@@ -472,6 +472,14 @@ test("an index of version 8 reads a transcript that is still there again, and ke
     assert.equal(store.counts().prompts, 2);
     assert.equal(store.editsForPath("/work/app/b.ts").length, 1);
     assert.equal(updateIndex(store, roots).scanned, 0);
+    // Records are removed by their source when a transcript is read again. Both tables can find them.
+    assert.deepEqual(
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%_source' ORDER BY name")
+        .all()
+        .map((r) => r.name),
+      ["cmd_source", "edit_source", "mention_source"],
+    );
   } finally {
     store.close();
   }

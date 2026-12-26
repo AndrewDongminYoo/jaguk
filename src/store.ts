@@ -33,12 +33,14 @@ CREATE INDEX edit_base ON edit(base);
 CREATE INDEX edit_session ON edit(session_id, ts);
 CREATE INDEX edit_ts ON edit(ts);
 CREATE INDEX edit_script ON edit(session_id, ts) WHERE script = 1;
+CREATE INDEX edit_source ON edit(source_id);
 CREATE TABLE cmd(
   id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, session_id TEXT NOT NULL, ts INTEGER NOT NULL,
   cwd TEXT NOT NULL, command TEXT NOT NULL, kind TEXT, prompt_seq INTEGER NOT NULL DEFAULT 0, model TEXT
 );
 CREATE INDEX cmd_ts ON cmd(ts);
 CREATE INDEX cmd_session ON cmd(session_id, ts);
+CREATE INDEX cmd_source ON cmd(source_id);
 -- File names that a file-writing command, or a script kept in a temporary directory, mentions.
 -- kind 0 points at cmd.id, kind 1 at edit.id.
 CREATE TABLE mention(name TEXT NOT NULL, kind INTEGER NOT NULL, ref_id INTEGER NOT NULL, source_id INTEGER NOT NULL);
@@ -200,6 +202,11 @@ export class Store {
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       this.db.exec("COMMIT");
     }
+    // A transcript that is read again has its old records removed first, by their source. An index that an earlier
+    // version made has no way to find them but to read every record, so the two indexes are added where they are missing.
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS edit_source ON edit(source_id); CREATE INDEX IF NOT EXISTS cmd_source ON cmd(source_id);",
+    );
     if (file !== ":memory:") for (const suffix of ["-wal", "-shm"]) setMode(file + suffix, 0o600);
   }
 
