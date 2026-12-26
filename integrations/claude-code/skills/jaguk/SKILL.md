@@ -41,13 +41,13 @@ jaguk blame path/to/file -L 40,60 --json
 Each line has `session`, `evidence` and `commit`.
 `evidence` says how sure the link is.
 
-| `evidence`  | Say                                                                 |
-| ----------- | ------------------------------------------------------------------- |
-| `exact`     | The session wrote this line.                                        |
-| `shifted`   | The session wrote this line. Other changes moved it.                |
-| `restyled`  | The session wrote this line. A formatter changed its form.          |
+| `evidence`  | Say                                                                  |
+| ----------- | -------------------------------------------------------------------- |
+| `exact`     | The session wrote this line.                                         |
+| `shifted`   | The session wrote this line. Other changes moved it.                 |
+| `restyled`  | The session wrote this line. A formatter changed its form.           |
 | `elsewhere` | The session wrote this text in another checkout, such as a worktree. |
-| `scripted`  | The session ran a script or shell command that holds this text.     |
+| `scripted`  | The session ran a script or shell command that holds this text.      |
 | `null`      | No session on record. With `commit: null` the line is not committed. |
 
 ## Before you start work in a repository

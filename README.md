@@ -76,33 +76,33 @@ jaguk demo
 
 ## Commands
 
-| Command                  | Answers                                                              |
-| ------------------------ | -------------------------------------------------------------------- |
-| `jaguk [status] [dir]`   | Who wrote the changes that are not committed yet?                    |
-| `jaguk blame <file>`     | Who wrote each line: session, prompt, commit?                        |
-| `jaguk who <file>`       | Which edits has this file had, and how much of each is left?         |
-| `jaguk log [rev]`        | Which sessions did each commit come from?                            |
-| `jaguk why [rev]`        | The same for one commit, file by file, with the prompts.             |
-| `jaguk live`             | Which sessions are running now, and where do they collide?           |
-| `jaguk map [dir]`        | One page: the repository cut open, with a layer for each session.    |
-| `jaguk session <id>`     | What was one session asked, and what did it change?                  |
-| `jaguk index`            | Update the index and print what it holds.                            |
-| `jaguk demo [dir]`       | Build an invented project to try the commands on.                    |
+| Command                | Answers                                                           |
+| ---------------------- | ----------------------------------------------------------------- |
+| `jaguk [status] [dir]` | Who wrote the changes that are not committed yet?                 |
+| `jaguk blame <file>`   | Who wrote each line: session, prompt, commit?                     |
+| `jaguk who <file>`     | Which edits has this file had, and how much of each is left?      |
+| `jaguk log [rev]`      | Which sessions did each commit come from?                         |
+| `jaguk why [rev]`      | The same for one commit, file by file, with the prompts.          |
+| `jaguk live`           | Which sessions are running now, and where do they collide?        |
+| `jaguk map [dir]`      | One page: the repository cut open, with a layer for each session. |
+| `jaguk session <id>`   | What was one session asked, and what did it change?               |
+| `jaguk index`          | Update the index and print what it holds.                         |
+| `jaguk demo [dir]`     | Build an invented project to try the commands on.                 |
 
 `jaguk <file>` is `jaguk blame <file>`, and `jaguk <dir>` is `jaguk status <dir>`.
 
-| Option            | Meaning                                                             |
-| ----------------- | ------------------------------------------------------------------- |
-| `-L <from>,<to>`  | `blame`: only these lines. `-L 10,+5` is five lines from line 10.   |
-| `-n <count>`      | `log`: number of commits. The default is 12.                        |
-| `--hours <n>`     | `live`: how far back to look for edits. The default is 6.           |
-| `--watch`         | `live`: draw again every two seconds.                               |
-| `--out <file>`    | `map`: where to write the page. The default is next to the index.   |
-| `--open`          | `map`: open the page in the browser.                                |
-| `--rebuild`       | `index`: delete the index and read every transcript again.          |
-| `--json`          | Machine-readable output. Every command except `demo` has it.        |
-| `--no-index`      | Answer from the index as it is, without reading new transcript text. |
-| `--no-color`      | Plain text. `NO_COLOR` and a pipe have the same effect.             |
+| Option           | Meaning                                                              |
+| ---------------- | -------------------------------------------------------------------- |
+| `-L <from>,<to>` | `blame`: only these lines. `-L 10,+5` is five lines from line 10.    |
+| `-n <count>`     | `log`: number of commits. The default is 12.                         |
+| `--hours <n>`    | `live`: how far back to look for edits. The default is 6.            |
+| `--watch`        | `live`: draw again every two seconds.                                |
+| `--out <file>`   | `map`: where to write the page. The default is next to the index.    |
+| `--open`         | `map`: open the page in the browser.                                 |
+| `--rebuild`      | `index`: delete the index and read every transcript again.           |
+| `--json`         | Machine-readable output. Every command except `demo` has it.         |
+| `--no-index`     | Answer from the index as it is, without reading new transcript text. |
+| `--no-color`     | Plain text. `NO_COLOR` and a pipe have the same effect.              |
 
 ### status
 
@@ -246,13 +246,13 @@ A line that is still in the model at the end was written by something that no tr
 
 The link between a line and a session has one of five strengths.
 
-| Mark | Evidence    | Meaning                                                                                              |
-| ---- | ----------- | ---------------------------------------------------------------------------------------------------- |
-|      | `exact`     | An Edit, a Write or an applied patch wrote this text at this line.                                   |
-|      | `shifted`   | The same, and other changes have moved the line since.                                               |
+| Mark | Evidence    | Meaning                                                                                                  |
+| ---- | ----------- | -------------------------------------------------------------------------------------------------------- |
+|      | `exact`     | An Edit, a Write or an applied patch wrote this text at this line.                                       |
+|      | `shifted`   | The same, and other changes have moved the line since.                                                   |
 | `≈`  | `restyled`  | The edit wrote this line, and only its form changed since: spacing, quotes, a trailing comma, a re-wrap. |
-| `↗`  | `elsewhere` | The edit wrote this text into another checkout of the same file, such as a worktree.                 |
-| `$`  | `scripted`  | No edit wrote the line, but its text is in a shell command or a script that the session ran.         |
+| `↗`  | `elsewhere` | The edit wrote this text into another checkout of the same file, such as a worktree.                     |
+| `$`  | `scripted`  | No edit wrote the line, but its text is in a shell command or a script that the session ran.             |
 
 A wrong author is worse than no author.
 Where the evidence is thin, the line stays unknown.
@@ -314,11 +314,11 @@ Copy that directory into `~/.claude/skills/` to install it.
 
 ## What it reads and what it writes
 
-| Reads                    | From                                                    |
-| ------------------------ | ------------------------------------------------------- |
-| Claude Code transcripts  | `$JAGUK_CLAUDE_DIR`, `$CLAUDE_CONFIG_DIR` or `~/.claude` |
-| Codex rollouts           | `$JAGUK_CODEX_DIR`, `$CODEX_HOME` or `~/.codex`          |
-| The repository           | `git status`, `git blame`, `git show`, `git log`         |
+| Reads                   | From                                                     |
+| ----------------------- | -------------------------------------------------------- |
+| Claude Code transcripts | `$JAGUK_CLAUDE_DIR`, `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex rollouts          | `$JAGUK_CODEX_DIR`, `$CODEX_HOME` or `~/.codex`          |
+| The repository          | `git status`, `git blame`, `git show`, `git log`         |
 
 It writes one file: the index, in `$JAGUK_CACHE_DIR` or `~/.cache/jaguk`.
 The index holds prompts, commands and the text of edits, so it is as private as the transcripts.

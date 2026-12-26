@@ -17,20 +17,20 @@ Use it to look at the output without reading a real transcript.
 
 ## Where things are
 
-| File                 | Holds                                                                                   |
-| -------------------- | --------------------------------------------------------------------------------------- |
-| `src/scan-*.ts`      | One scanner for each transcript format. A scanner resumes from a byte offset.           |
-| `src/store.ts`       | The SQLite schema and every query. `SCHEMA_VERSION` rebuilds or migrates the index when it changes. |
-| `src/indexer.ts`     | The incremental update, and the lock that keeps two processes from storing a range twice. |
-| `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                 |
-| `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.         |
-| `src/shell.ts`       | Reads a command line without running it: here-documents, redirects, `cd`, pipes.        |
-| `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.           |
-| `src/worktrees.ts`   | The worktrees that sessions made with `git worktree add`, read from their commands.     |
-| `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                    |
-| `src/strata.ts`      | The section of `jaguk map`: layers, seams, traces and how thick each is. No I/O.        |
-| `src/map-page.ts`    | The page that `jaguk map` writes: its style, and a script that is kept as plain text.   |
-| `src/demo.ts`        | The invented project. The end-to-end test builds it.                                    |
+| File                | Holds                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `src/scan-*.ts`     | One scanner for each transcript format. A scanner resumes from a byte offset.                       |
+| `src/store.ts`      | The SQLite schema and every query. `SCHEMA_VERSION` rebuilds or migrates the index when it changes. |
+| `src/indexer.ts`    | The incremental update, and the lock that keeps two processes from storing a range twice.           |
+| `src/replay.ts`     | The backward replay that gives a line its edit. No I/O.                                             |
+| `src/attribute.ts`  | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.                     |
+| `src/shell.ts`      | Reads a command line without running it: here-documents, redirects, `cd`, pipes.                    |
+| `src/suspects.ts`   | Which shell commands can write files, and which ran near a file's last write.                       |
+| `src/worktrees.ts`  | The worktrees that sessions made with `git worktree add`, read from their commands.                 |
+| `src/commands/*.ts` | One file for each command. Each has a text output and a JSON output.                                |
+| `src/strata.ts`     | The section of `jaguk map`: layers, seams, traces and how thick each is. No I/O.                    |
+| `src/map-page.ts`   | The page that `jaguk map` writes: its style, and a script that is kept as plain text.               |
+| `src/demo.ts`       | The invented project. The end-to-end test builds it.                                                |
 
 ## Rules of this repository
 
