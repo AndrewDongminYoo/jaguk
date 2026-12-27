@@ -12,7 +12,7 @@ $ jaguk blame src/timer.ts
 
   A █████████                  14 lines  39%  claude opus-5-6 · a11ce000 · Dec 25 21:00 → 22:59
    11 ↳ “Add a pause button. Pausing must not lose the remaining time.”
-    3 ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
+    3 ↳ “Yes, do that.” ← “Shall I let the caller pass seconds too, and mark the button as pressed while…”
   …
   15 A$         ┃   let remaining = options.seconds ?? minutes * 60;
   16 A  002b146 │   let paused = false;
@@ -20,6 +20,7 @@ $ jaguk blame src/timer.ts
 
 Line 16 is there because you had asked session A for a pause button.
 Line 15 came from the same session later, through a shell script (`$`), and is not committed yet (`┃`).
+There you had only said yes, so `jaguk` shows what the agent had asked (`←`).
 (The output is shortened. [Here is all of it](docs/commands.md#blame).)
 
 Claude Code and Codex already keep a transcript of every session on your disk.
@@ -105,6 +106,13 @@ The pale stone is code with no session on record.
 Each red mark is a prompt, placed where it left the most lines.
 Below the picture, the page shows every file line by line, so it is a way back into a project that you have not opened for a while.
 
+This is a real repository, [sfoglina](https://github.com/AndrewDongminYoo/sfoglina): ten sessions in four weeks, and 29,682 lines.
+
+![The section of sfoglina: nine layers of earth and one seam over pale stone, with six prompts in Korean in the margin](docs/map-sfoglina.jpg)
+
+Mark 2 is a prompt that only says "Yes, good. Please start.", and it left 2,156 lines.
+After the arrow stands what the agent had asked: whether to start the first stage of the design document.
+
 ## Try it
 
 ```bash
@@ -141,7 +149,7 @@ Run `jaguk index` at least once a month to keep the sessions of a quiet project.
 
 - **`jaguk` sends nothing.** It opens no network connection, and the page that `map` writes loads nothing. When you let an agent run it, the agent reads the output, and that holds your prompts.
 - **Your repository and your transcripts are only read.** `jaguk` writes its index to `~/.cache/jaguk`, and its maps next to it.
-- **The index is private.** It holds prompts and code, and its file is readable by your user account only.
+- **The index is private.** It holds prompts, short questions from the agent, and code, and its file is readable by your user account only.
 - **To remove everything,** delete `~/.cache/jaguk`, and run `brew uninstall jaguk` or delete the clone.
 
 ## Can you trust the answer?
@@ -176,7 +184,7 @@ After that, `status` and `blame` took under a second.
 - It knows this machine. Your teammates' lines, and sessions whose transcripts were deleted before the first run, show as git history only.
 - A line from a script is a weaker claim than a line from an edit. A script that ran here and wrote to another directory can still be credited by mistake.
 - The transcript formats belong to Claude Code and Codex. An update of either can break the reading.
-- This is version 0.1. Windows is not tested.
+- This is version 0.2. Windows is not tested.
 
 [The full list of limits](docs/how-it-works.md#limits)
 
