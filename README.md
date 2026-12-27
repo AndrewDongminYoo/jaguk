@@ -57,7 +57,7 @@ Node.js 24 or later runs the TypeScript sources directly.
 There is nothing to build and there are no runtime dependencies.
 
 ```bash
-git clone <this repository> jaguk
+git clone https://github.com/AndrewDongminYoo/jaguk.git
 ln -s "$PWD/jaguk/bin/jaguk" ~/.local/bin/jaguk
 
 cd any/repository
