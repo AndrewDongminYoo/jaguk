@@ -1,683 +1,346 @@
 /**
- * Reads the path that a Python or JavaScript text builds around a file's name, without running the text:
- * `f"{root}/src/a.ts"`, `root + "/src/a.ts"`, `os.path.join(root, "src/a.ts")`, `Path(root) / "src/a.ts"`.
- * A variable stands for what the text last gave it where it can be seen: by an assignment, by a loop over a list that
- * is written out, or by the calls of the function whose parameter it is. No I/O.
+ * Decides whether a Python or JavaScript text that names a file can mean one file, without running the text.
+ * It does not follow the program. Only a few plain forms are read, and they decide alone:
+ * a full path, a name that is opened as it stands, and a name joined to a directory or to a constant.
+ * For every other form, one other directory that is written out anywhere in the text leaves the file unknown,
+ * because the name may have been joined to that directory in a way that is not read here. No I/O.
  */
 import { homedir } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, normalize, resolve } from "node:path";
 
-/** One thing that an expression can be. */
-interface Reading {
-  /** The path, or the part of it after the last piece that the text does not show. */
-  path: string;
-  /** A piece before `path` is not shown in the text, such as `sys.argv[1]`. */
-  open: boolean;
-  /** The directory, written out, that the piece which is not shown lies in. */
-  under: string | null;
+/** What is known of the file that is asked about. */
+export interface Target {
+  /** The file's path from the top of its checkout, or its name outside of a repository. */
+  rel: string;
+  /** Whether a full path is this file, here or in another checkout of its repository. */
+  is: (path: string) => boolean;
+  /** Whether a directory holds the file, at any depth, here or in another checkout of its repository. */
+  isUnder: (dir: string) => boolean;
+  /** Whether the file's own path ends with a relative one. */
+  endsWith: (path: string) => boolean;
 }
 
-/** Everything that an expression can be. A loop variable has one reading for each item of its list. */
-type Value = readonly Reading[];
-
-/** One reading of a path in a script. */
-export interface ScriptPath {
-  /** From the root, or relative to a directory that the text does not show. */
-  path: string;
-  /** The path lies somewhere in this directory, and `path` is only its end. */
-  under: string | null;
+interface Literal {
+  /** Where the opening quote is, and the place after the closing one. */
+  at: number;
+  end: number;
+  body: string;
 }
 
-const UNSHOWN: Value = [{ path: "", open: true, under: null }];
-const known = (path: string): Value => [{ path, open: false, under: null }];
+/** A place where the text goes to another directory. `to` is null when the directory is not written out. */
+interface Move {
+  at: number;
+  to: string | null;
+}
 
-/** How two pieces are put together. `under` drops what stands before a path from the root, as Python does. */
-type Join = "text" | "after" | "under";
+/** What a name stands for: a directory that is written out, or a value from outside of the text. */
+type Base = { dir: string } | "outside";
 
-/** Calls that give a path made of their arguments. */
-const JOINS =
-  /(?:^|\.)(?:join|resolve|normalize|normpath|abspath|realpath|expanduser|fspath|str|String|Path|PurePath|PosixPath|PurePosixPath)$/;
-/** Methods that give the path they are called on. */
-const KEEPS = /^(?:resolve|absolute|expanduser|as_posix|toString|__str__)$/;
-const HOME =
-  /(?:(?:pathlib\.)?Path\.home\(\)|(?:os\.)?homedir\(\)|process\.env\.HOME\b|os\.environ\[(["'])HOME\1\]|os\.getenv\((["'])HOME\2\))/y;
-
-/** How many variables may stand for one another before the reading stops. */
-const DEPTH = 8;
-/** How far before a name its expression may begin. */
-const SPAN = 2000;
-/** How many readings of one path are kept. */
-const READINGS = 200;
-
-/** A text is Python when it has an import or a function in Python's form. */
+/** A text is Python when it has an import or a function in Python's form. Used where the program is not known. */
 const PYTHON = /^\s*(?:import\s+[\w., ]+(?:;|$)|from\s+[\w.]+\s+import\b|def\s+\w+\()/m;
 
-function appendOne(a: Reading, b: Reading, join: Join): Reading {
-  if (join === "under" && (b.under !== null || (!b.open && /^[/~]/.test(b.path)))) return b;
-  if (b.open) return { ...b, under: b.under ?? a.under ?? (!a.open && /^[/~]/.test(a.path) ? a.path : null) };
-  return { ...a, path: join === "text" || (a.path === "" && !a.open) ? a.path + b.path : `${a.path}/${b.path}` };
-}
+/** A script that makes a temporary directory may write its files there, under any name. */
+const MAKES_TEMP = /\b(?:mkdtemp|mkdtempSync|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTemporaryFile)\b/;
+/** The home directory is a directory like one that is written out. */
+const USES_HOME = /\bPath\.home\(|\bhomedir\(|\benv\.HOME\b/;
 
-const append = (a: Value, b: Value, join: Join): Value =>
-  a.flatMap((x) => b.map((y) => appendOne(x, y, join))).slice(0, READINGS);
+/** A value that the text gets from the command line, or the directory in which it runs. */
+const OUTSIDE = /^(?:sys\.argv\[\d+\]|process\.argv\[\d+\]|os\.getcwd\(\)|process\.cwd\(\)|Path\.cwd\(\))$/;
 
-/** The directory of a path, where the path is known to its end. */
-const parentOf = (value: Value): Value =>
-  value.flatMap((r) => (r.open ? UNSHOWN : known(r.path === "" ? "" : dirname(r.path))));
+/** Calls that take a path as it stands. What they are given is not the beginning of another path. */
+const OPENS = /(?:\bopen|\breadFile(?:Sync)?|\bwriteFile(?:Sync)?|\bappendFile(?:Sync)?|\brequire|\bimport)\(\s*$/;
+/** Calls that join their arguments into one path. */
+const JOINS = /(?:\bos\.path\.join|\bpath\.join|(?<![\w$.])join|\)\.join|\bpath\.resolve)\(\s*$/;
+/** The same, with arguments that are names. */
+const JOINED_WITH = new RegExp(JOINS.source.replace(/\$$/, "[\\w$.,\\s\\x01]*$"));
+/** How many pieces of one path are looked at. */
+const PIECES = 12;
+const PATH_CALL = /(?<![\w$.])(?:pathlib\.)?Path\(\s*$/;
 
-/** The value of a quoted text, with `{x}` or `${x}` in it read as expressions. `given` fills `{}` and `{0}`. */
-function template(
-  script: ScriptText,
-  body: string,
-  dollar: boolean,
-  at: number,
-  depth: number,
-  given?: { placed: readonly Value[]; named: ReadonlyMap<string, Value> },
-): Value {
-  const hole = dollar ? /\$\{([^{}]*)\}/g : /\{([^{}]*)\}/g;
-  let value = known("");
-  let from = 0;
-  let next = 0;
-  for (const m of body.matchAll(hole)) {
-    value = append(value, known(body.slice(from, m.index)), "text");
-    const inner = m[1]!.replace(/![rsa]$/, "").trim();
-    // `"{root}/a.ts".format(root=x)` is filled by the call, and never by a variable of the same name.
-    const piece = given
-      ? ((/^\d*$/.test(inner) ? given.placed[inner === "" ? next++ : Number(inner)] : given.named.get(inner)) ??
-        UNSHOWN)
-      : script.evaluate(inner, at, depth);
-    value = append(value, piece, "text");
-    from = m.index + m[0].length;
-  }
-  return append(value, known(body.slice(from)), "text");
-}
+/** Places that hold programs and devices, and no checkout. */
+const SYSTEM = /^\/(?:dev|usr|bin|sbin|etc|opt\/homebrew\/bin)(?:\/|$)/;
 
-/** A place where a name gets its value. */
-interface Binding {
-  at: number;
-  /** The function that the name belongs to, or null for the whole text. */
-  scope: Scope | null;
-  value: (depth: number) => Value;
-}
+const CHANGES_DIR = /\bchdir\(\s*/g;
 
-/** A function, from the end of its parameters to the end of its body. */
-interface Scope {
-  name: string;
-  /** Where the function is written, and where its parameters begin. */
-  at: number;
-  params: number;
-  from: number;
-  to: number;
+const home = (path: string): string => (/^~(?=\/|$)/.test(path) ? homedir() + path.slice(1) : path);
+
+/** Finds a name where it stands alone. */
+const alone = (name: string): string => `(?<![\\w$.])${name.replace(/\$/g, "\\$&")}(?![\\w$])`;
+
+/** Strings, comments and patterns. A string in three quotes is one in either language. */
+function tokens(python: boolean): RegExp {
+  const strings = String.raw`"""[^]*?(?:"""|$)|'''[^]*?(?:'''|$)|"(?:\\[^]|[^"\\\n])*"?|'(?:\\[^]|[^'\\\n])*'?`;
+  if (python) return new RegExp(`#[^\\n]*|${strings}`, "g");
+  const comments = String.raw`\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)`;
+  const template = "`(?:\\\\[^]|[^`\\\\])*`?";
+  const pattern = String.raw`(?<=[=(,:!&|?{};[]\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`;
+  return new RegExp([comments, template, pattern, strings].join("|"), "g");
 }
 
 export class ScriptText {
   readonly text: string;
-  readonly python: boolean;
-  /** The text with its comments and strings blanked, so that only what runs is searched. */
+  /** The text with its comments blanked, and `\x01` for every character of a string. Every place stays where it is. */
   readonly code: string;
-  private bound: Map<string, Binding[]> | null = null;
-  private functions: Scope[] | null = null;
-  /** What the calls of a function give, by its name, the parameter and the depth. */
-  private readonly given = new Map<string, Value>();
-  private readonly calls = new Map<string, number[]>();
+  private readonly literals: Literal[] = [];
+  private readonly constants = new Map<string, Base | null>();
+  private elsewhere: boolean | null = null;
 
-  constructor(text: string) {
+  constructor(text: string, python: boolean = PYTHON.test(text)) {
     this.text = text;
-    this.python = PYTHON.test(text);
-    this.code = codeOf(text, this.python);
+    this.code = text.replace(tokens(python), (token: string, at: number) => {
+      const quote = /^(?:"""|'''|["'`])/.exec(token)?.[0];
+      if (quote) {
+        const closed = token.length >= 2 * quote.length && token.endsWith(quote);
+        const body = token.slice(quote.length, closed ? -quote.length : undefined);
+        this.literals.push({ at, end: at + token.length, body });
+      }
+      return token.replace(/[^\n]/g, quote ? "\x01" : " ");
+    });
   }
 
-  private scopes(): Scope[] {
-    if (this.functions) return this.functions;
+  /** Whether the text may write to a file called `name` that is this one, when it runs in `cwd`. */
+  canMean(name: string, cwd: string, target: Target): boolean {
     const { text } = this;
-    this.functions = [];
-    const heads =
-      /\bdef\s+(\w+)\s*\(|\bfunction\b\s*\*?\s*([\w$]*)\s*\(|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?\((?=[^()\n]*\)[^\n]*=>)/g;
-    for (const m of this.code.matchAll(heads)) {
-      const params = m.index + m[0].length;
-      const close = closing(text, params);
-      if (close < 0) continue;
-      let to = text.length;
-      if (m[1] !== undefined) {
-        // The body of a Python function is what is indented further than its `def`.
-        const line = text.lastIndexOf("\n", m.index) + 1;
-        const indent = /^[ \t]*/.exec(text.slice(line, m.index + 1))![0].length;
-        const next = new RegExp(`\\n[ \\t]{0,${indent}}[^\\s#]`, "g");
-        next.lastIndex = close;
-        to = next.exec(text)?.index ?? to;
-      } else {
-        const brace = /^[^\n{]*\{/.exec(text.slice(close, close + 200));
-        const end = brace ? closing(text, close + brace[0].length) : text.indexOf("\n", close);
-        if (end >= 0) to = end;
+    const moves = this.moves();
+    let any = false;
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      const end = at + name.length;
+      if (end < text.length && /[\w-]/.test(text[end]!)) continue;
+      let start = at;
+      while (start > 0 && /[\w@.+\-/~$]/.test(text[start - 1]!)) start--;
+      any = true;
+      if (this.means(start, end, cwd, moves, target)) return true;
+      // `open("my folder/a.ts")`: a string that ends with the name may be one path with spaces in it.
+      const literal = this.literalAt(start);
+      const from = literal ? literal.at + 1 : start;
+      if (literal?.end === end + 1 && /\s/.test(text.slice(from, start)) && !/["'{$%]/.test(text.slice(from, start))) {
+        if (this.means(from, end, cwd, moves, target)) return true;
       }
-      this.functions.push({ name: m[1] ?? m[2] ?? m[3] ?? "", at: m.index, params, from: close, to });
     }
-    return this.functions;
+    // A script that gets the file's name as an argument does not hold it.
+    return !any && moves.length === 0;
   }
 
-  /** The innermost function that a place lies in. */
-  private scopeOf(at: number): Scope | null {
-    return this.scopes().findLast((s) => at > s.from && at < s.to) ?? null;
-  }
+  private means(start: number, end: number, cwd: string, moves: readonly Move[], target: Target): boolean {
+    const { text } = this;
+    let word = text.slice(start, end);
+    const literal = this.literalAt(start);
+    const before = text.slice(Math.max(0, start - 60), start);
+    /** The word begins its string. */
+    const first = literal !== null && /^(?:"""|'''|["'`])$/.test(text.slice(literal.at, start));
+    const lead = literal === null ? "" : this.lead(literal, 200);
 
-  /** The parts of a list or of a call, from the place after its bracket. */
-  private parts(from: number): Array<{ at: number; text: string }> {
-    const end = closing(this.text, from);
-    if (end < 0) return [];
-    const parts: Array<{ at: number; text: string }> = [];
-    for (let at = from; at < end;) {
-      const next = Math.min(comma(this.text, at, end), end);
-      if (this.text.slice(at, next).trim() !== "") parts.push({ at, text: this.text.slice(at, next) });
-      at = next + 1;
+    // A piece that is filled in: `{root}/a.ts`, `${root}/a.ts`, `%s/a.ts`, `$ROOT/a.ts`, `root + "/a.ts"`.
+    let hangs = before.endsWith("}") || (first && /\+\s*$/.test(lead));
+    if (/%(?:\(\w+\))?$/.test(before)) {
+      hangs = true;
+      word = word.replace(/^\w/, "");
+    } else if (/^\$\w+\//.test(word)) {
+      if (word.startsWith("$HOME/")) return target.is(resolve(homedir() + word.slice(5)));
+      hangs = true;
+      word = word.replace(/^\$\w+/, "");
     }
-    return parts;
-  }
-
-  /** What the items of a list that is written out can be. */
-  private items(from: number, at: number, depth: number): Value {
-    if (depth >= DEPTH) return UNSHOWN;
-    const head = /\s*(?:([[({])|([A-Za-z_$][\w$]*)\s*(?=[:)\n]))/y;
-    head.lastIndex = from;
-    const m = head.exec(this.text);
-    if (m?.[1]) return this.parts(head.lastIndex).flatMap((p) => this.evaluate(p.text, p.at, depth + 1));
-    const list = m?.[2] === undefined ? undefined : this.assignmentOf(m[2], at);
-    return list === undefined ? UNSHOWN : this.items(list, at, depth + 1);
-  }
-
-  /** Where the last assignment before `at` puts the value of a name. */
-  private assignmentOf(name: string, at: number): number | undefined {
-    const found = [...this.code.slice(0, at).matchAll(ASSIGNS)].findLast((m) => m[2] === name);
-    return found && found.index + found[0].length;
-  }
-
-  /** What the calls of a function give to one of its parameters. */
-  private argument(scope: Scope, index: number, name: string, standard: Value | null, depth: number): Value {
-    if (depth >= DEPTH || scope.name === "") return UNSHOWN;
-    const key = `${scope.name} ${index} ${name} ${depth}`;
-    const before = standard === null ? this.given.get(key) : undefined;
-    if (before) return before;
-    const values: Reading[] = [];
-    for (const m of this.code.matchAll(callOf(scope.name))) {
-      const from = m.index + m[0].length;
-      if (values.length >= READINGS) break;
-      if (this.scopes().some((s) => s.params === from)) continue;
-      const parts = this.parts(from);
-      const named = parts.find((p) => new RegExp(`^\\s*${name.replace(/\$/g, "\\$&")}\\s*=(?!=)`).test(p.text));
-      // `put(text="x")` gives nothing to the first parameter, and `put(*all)` does not show what it gives.
-      const spread = parts.some((p) => /^\s*(?:\*|\.\.\.)/.test(p.text));
-      const placed = this.python ? parts.filter((p) => !/^\s*\w+\s*=(?!=)/.test(p.text)) : parts;
-      const part = named ?? placed[index];
-      if (spread && !named) {
-        values.push(...UNSHOWN);
-        continue;
-      }
-      if (part) values.push(...this.evaluate(named ? part.text.replace(/^[^=]*=/, "") : part.text, part.at, depth + 1));
-      else values.push(...(standard ?? UNSHOWN));
+    if (!hangs && /^(?:\/|~\/)/.test(word)) {
+      // `path.join("/backup", "/work/app/a.ts")` is not the file itself.
+      return target.is(resolve(home(word))) && (!/[+/,]\s*$/.test(lead) || !this.namesElsewhere(target));
     }
-    const value = values.length > 0 ? values : UNSHOWN;
-    if (standard === null) this.given.set(key, value);
-    return value;
-  }
 
-  private bindings(name: string): Binding[] {
-    if (!this.bound) {
-      const bound = (this.bound = new Map<string, Binding[]>());
-      const add = (key: string, at: number, scope: Scope | null, value: Binding["value"]): void => {
-        const list = bound.get(key);
-        if (list) list.push({ at, scope, value });
-        else bound.set(key, [{ at, scope, value }]);
-      };
-      for (const m of this.code.matchAll(ASSIGNS)) {
-        const from = m.index + m[0].length;
-        add(m[2]!, m.index, this.scopeOf(m.index), (depth) => {
-          const reader = new Reader(this, this.text, from, m.index, depth + 1);
-          const value = reader.expression();
-          // `a if x else b`, `a or b`: the text shows more than was read, so the value is not known.
-          return reader.ended() ? value : UNSHOWN;
-        });
-      }
-      for (const m of this.code.matchAll(/\bfor\s*\(?\s*(?:(?:const|let|var)\s+)?([\w$, ()]+?)\s+(?:in|of)\b/g)) {
-        const names = m[1]!.match(/[A-Za-z_$][\w$]*/g) ?? [];
-        const from = m.index + m[0].length;
-        for (const key of names)
-          add(key, m.index, this.scopeOf(m.index), (depth) =>
-            names.length === 1 ? this.items(from, m.index, depth) : UNSHOWN,
-          );
-      }
-      for (const scope of this.scopes()) {
-        const params = this.parts(scope.params).filter((p) => !/^\s*(?:self|cls)\s*$/.test(p.text));
-        for (const [index, p] of params.entries()) {
-          const m = /^\s*([A-Za-z_$][\w$]*)[^=]*(?:=([^]*))?$/.exec(p.text);
-          if (!m) continue;
-          add(m[1]!, scope.from, scope, (depth) => {
-            const standard = m[2] === undefined ? null : this.evaluate(m[2], p.at, depth + 1);
-            return this.argument(scope, index, m[1]!, standard, depth);
-          });
-        }
-      }
-      for (const list of bound.values()) list.sort((a, b) => a.at - b.at);
+    const base = literal === null ? null : this.baseOf(literal, start, first);
+    if (base !== null && base !== "outside") {
+      // `root + "a.ts"` and `f"{root}a.ts"` put no `/` between the two.
+      const text = before.endsWith("}") || /\+\s*$/.test(lead);
+      word = text ? base.dir + word : `${base.dir}/${word}`;
+      if (isAbsolute(base.dir)) return target.is(resolve(word));
+      hangs = false;
     }
-    return this.bound.get(name) ?? [];
+
+    // `open("src/a.ts", "w")`: the name is the whole path. Otherwise another directory in the text may come before it.
+    const complete = first && literal.end <= end + 3 && this.isOpened(literal, lead);
+    if (!complete && base !== "outside" && this.namesElsewhere(target)) return false;
+
+    // `f"/work/{x}/a.ts"` and `join(root, "lib", "a.ts")` hold a piece before the name that may lead elsewhere.
+    if (hangs && literal !== null && /^["'`]{1,3}[/~]/.test(text.slice(literal.at, start))) return false;
+    if (literal !== null && base === null && this.passesElsewhere(literal, target)) return false;
+
+    const move = moves.findLast((m) => m.at < start);
+    if (move) return !hangs && base !== "outside" && move.to !== null && target.is(resolve(move.to, word));
+    if (!hangs && cwd !== "" && target.is(resolve(cwd, word))) return true;
+
+    const tail = normalize(word.replace(/^\/+/, "")).replace(/^(?:\.\.\/)+/, "");
+    if (!target.endsWith(tail)) return false;
+    if (tail === target.rel || tail.endsWith(`/${target.rel}`)) return true;
+    // `src / "a.ts"`: only the end of the path stands here, so the directory of the file must be named too.
+    if (complete) return cwd === "";
+    const parent = basename(dirname(`${target.rel.slice(0, -tail.length)}x`));
+    return this.literals.some((l) => `/${l.body}/`.includes(`/${parent}/`));
   }
 
-  /** What a variable can be at a place. A function sees its own names first, then those around it. */
-  private variable(name: string, at: number, depth: number): Value {
-    if (depth >= DEPTH) return UNSHOWN;
-    const all = this.bindings(name);
-    if (all.length === 0) return UNSHOWN;
-    const around = this.scopes().filter((s) => at > s.from && at < s.to);
-    for (const scope of around.toReversed()) {
-      const own = all.findLast((b) => b.scope === scope && b.at < at);
-      if (own) return own.value(depth);
+  /** The string that a place lies in. */
+  private literalAt(at: number): Literal | null {
+    let low = 0;
+    let high = this.literals.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (this.literals[mid]!.end <= at) low = mid + 1;
+      else high = mid;
     }
-    const outer = all.filter((b) => b.scope === null);
-    if (outer.length === 0) return UNSHOWN;
-    if (around.length === 0) return outer.findLast((b) => b.at < at)?.value(depth) ?? UNSHOWN;
-    // A function sees a name of the text around it as it is when the function is called.
-    const times = this.callsOf(around[0]!, depth);
-    // Where no call is found, two values leave open which one is meant, and then no path is known.
-    if (times.length === 0) return outer.length === 1 ? outer[0]!.value(depth) : [];
-    const seen = new Set(times.map((time) => outer.findLast((b) => b.at < time)));
-    return [...seen].flatMap((b) => b?.value(depth) ?? UNSHOWN);
+    const found = this.literals[low];
+    return found && found.at < at ? found : null;
   }
 
-  /** Where the text outside of all functions calls a function, itself or through other functions. */
-  private callsOf(scope: Scope, depth: number): number[] {
-    // A function without a name is given to a call, which runs it there.
-    if (scope.name === "") return [scope.to];
-    const known = this.calls.get(scope.name);
-    if (known) return known;
-    if (depth >= DEPTH) return [];
-    const times = new Set<number>();
-    for (const m of this.code.matchAll(callOf(scope.name))) {
-      const at = m.index + m[0].length;
-      if (this.scopes().some((s) => s.params === at)) continue;
-      const outermost = this.scopes().find((s) => at > s.from && at < s.to);
-      if (!outermost) times.add(at);
-      else if (outermost.name !== scope.name) for (const t of this.callsOf(outermost, depth + 1)) times.add(t);
+  /** The code before a string, without the letters that belong to the string, as in `f"…"`. */
+  private lead(literal: Literal, span: number): string {
+    return this.code.slice(Math.max(0, literal.at - span), literal.at).replace(/(?<![\w$])[rbfu]{1,2}$/i, "");
+  }
+
+  /** The directory that a name in a string is joined to, where one plain form says it. */
+  private baseOf(literal: Literal, start: number, first: boolean): Base | null {
+    const left = this.lead(literal, 200);
+    // `f"{root}/a.ts"`. Without the `f` the braces are filled by a call, with anything.
+    const hole = /^(?:"""|'''|["'`])\$?\{([A-Za-z_$][\w$]*)\}$/.exec(this.text.slice(literal.at, start));
+    if (hole) {
+      const filled = this.text[literal.at] === "`" || /f/i.test(this.text.slice(literal.at - 2, literal.at));
+      return filled && !this.isJoined(left) ? this.constant(hole[1]!) : null;
     }
-    const list = [...times];
-    this.calls.set(scope.name, list);
-    return list;
+    if (!first) return null;
+    // `root + "/a.ts"`, `root / "a.ts"`
+    const operand = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*[+/]\s*$/.exec(left);
+    if (operand) return this.isJoined(left.slice(0, operand.index)) ? null : this.constant(operand[1]!);
+    // `join(root, "a.ts")`
+    const argument = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*,\s*$/.exec(left);
+    if (argument) return JOINS.test(left.slice(0, argument.index)) ? this.constant(argument[1]!) : null;
+    // `join("/work", "a.ts")`, `Path("/work") / "a.ts"`, `"/work" + "/a.ts"`
+    const previous = this.literals[this.literals.indexOf(literal) - 1];
+    if (!previous || /[{$%]/.test(previous.body)) return null;
+    const between = this.code.slice(previous.end, literal.at).replace(/[rbfu]{1,2}$/i, "");
+    const front = this.lead(previous, 60);
+    const joins =
+      (/^\s*,\s*$/.test(between) && JOINS.test(front)) ||
+      (/^\s*\)\s*\/\s*$/.test(between) && PATH_CALL.test(front) && !this.isJoined(front.replace(PATH_CALL, ""))) ||
+      (/^\s*\+\s*$/.test(between) && !this.isJoined(front));
+    return joins ? { dir: home(previous.body) } : null;
   }
 
-  /** The value of an expression that stands at `at` in the text. */
-  evaluate(source: string, at: number, depth: number): Value {
-    const reader = new Reader(this, source, 0, at, depth, (name) => this.variable(name, at, depth));
-    const value = reader.expression();
-    return reader.done() ? value : UNSHOWN;
-  }
-
-  lookup(name: string, at: number, depth: number): Value {
-    return this.variable(name, at, depth);
+  /** Whether an operand has something before it that it may be joined to. */
+  private isJoined(lead: string): boolean {
+    return !/(?:^|[(=;\n[{:]|\b(?:return|in|of|await)\s)[ \t]*$/.test(lead);
   }
 
   /**
-   * What the path can be that ends with the word from `start` to `end`.
-   * The word stands in quotes with the rest of its expression before it, or bare, as in a list of files.
+   * What a name stands for that gets one value in the whole text, on a line of its own.
+   * A name that stands anywhere where it could get another value is not a constant.
    */
-  pathsAt(start: number, end: number): ScriptPath[] {
-    const { text } = this;
-    const word = text.slice(start, end);
-    const quote = this.openingQuote(start);
-    if (quote < 0) {
-      // `${ROOT}/src/a.ts` with no quotes around it.
-      return [{ path: home(text[start - 1] === "}" ? word.replace(/^\/+/, "") : word), under: null }];
+  private constant(name: string): Base | null {
+    const known = this.constants.get(name);
+    if (known !== undefined) return known;
+    const { code, text } = this;
+    const n = alone(name);
+    const assigned = [...code.matchAll(new RegExp(`${n}[^\\n=();]*(?<![!<>])=(?![=>])`, "g"))];
+    const otherwise = new RegExp(
+      [
+        // Loops, `with … as root`, `global root`, `lambda root:`, `def put(root)`, `root =>`, `(root) =>`, `put(root) {`
+        `\\b(?:for|as|import|global|nonlocal|lambda|del)\\b[^\\n:]*?${n}`,
+        `\\b(?:def|function)\\b[^(]*\\([^)]*${n}`,
+        `${n}\\s*=>`,
+        `\\([^()]*${n}[^()]*\\)\\s*(?:=>|\\{)`,
+        `[[{][^\\]}=\\n]*${n}[^\\]}=\\n]*[\\]}]\\s*=(?!=)`,
+      ].join("|"),
+    );
+    let base: Base | null = null;
+    const only = assigned.length === 1 && !otherwise.test(code) ? assigned[0]! : null;
+    if (only && /^\s*(?::[^=]*)?=$/.test(only[0].slice(name.length))) {
+      const next = text.indexOf("\n", only.index);
+      const head = code.slice(code.lastIndexOf("\n", only.index) + 1, only.index);
+      const value = text.slice(only.index + only[0].length, next < 0 ? undefined : next);
+      const continued = next >= 0 && /^\s*[+./?|&%]/.test(text.slice(next, next + 200));
+      if (/(?:^|;)\s*(?:(?:export|const|let|var)\s+)*$/.test(head) && !continued) base = this.value(value);
     }
-    const body = text.slice(quote + 1, start);
-    // `"%s/src/a.ts" % root`: the piece that is filled in later is not looked for.
-    if (/%[\w(]\S*$/.test(body)) return [];
-    const from = this.expressionStart(quote);
-    // `"{}/src/a.ts".format(root)`: the call after the string fills it.
-    const call = text[end] === text[quote] && text.startsWith(".format(", end + 1) ? closing(text, end + 9) : -1;
-    const sources = [call < 0 ? `${text.slice(from, end)}${text[quote]!}` : text.slice(from, call + 1)];
-    // `os.system(f"cp new.ts {root}/src/a.ts")`: the path may be only the last word of the string.
-    const space = body.replace(/\{[^{}]*\}/g, (hole) => "x".repeat(hole.length)).search(/\s\S*$/);
-    const opens = text.slice(from, quote + 1);
-    if (space >= 0 && /^[rbfuRBFU]*["'`]$/.test(opens))
-      sources.push(`${opens}${body.slice(space + 1)}${word}${text[quote]!}`);
-    return sources
-      .flatMap((source) => new Reader(this, source, 0, from, 0).expression())
-      .map((r): ScriptPath => {
-        if (!r.open) return { path: home(r.path), under: null };
-        return { path: r.path.replace(/^\/+/, ""), under: r.under === null ? null : home(r.under) };
+    this.constants.set(name, base);
+    return base;
+  }
+
+  /** A value that is one string, one string in `Path(…)`, or one that comes from outside. */
+  private value(source: string): Base | null {
+    const string =
+      /^\s*(?:(?:pathlib\.)?Path\(|os\.path\.expanduser\()?\s*r?(["'`])([^"'`\\{}$%]*)\1\s*\)?\s*(?:$|[;#]|\/\/)/.exec(
+        source,
+      );
+    if (string) return { dir: home(string[2]!) };
+    const plain = source.replace(/\s*(?:;.*|#.*|\/\/.*)?$/, "").trim();
+    return OUTSIDE.test(/^Path\((.*)\)$/.exec(plain)?.[1] ?? plain) ? "outside" : null;
+  }
+
+  /** Whether a path is opened as it stands, or is given to a constant that is only ever opened. */
+  private isOpened(literal: Literal, lead: string): boolean {
+    const after = this.code.slice(literal.end, literal.end + 40);
+    // `open("a.ts", "w")`, `Path("a.ts").write_text(…)`
+    const opens = (front: string, back: string): boolean =>
+      (OPENS.test(front) && /^\s*[,)]/.test(back)) ||
+      (PATH_CALL.test(front) && /^\s*\)\s*\.(?:open|(?:read|write)_(?:text|bytes))\(/.test(back));
+    if (opens(lead, after)) return true;
+    const given = /(?:^|\n|;)[ \t]*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*$/.exec(lead)?.[1];
+    if (!given || !/^[ \t]*(?:$|[\n;])/.test(after) || this.constant(given) === null) return false;
+    // A use inside of a string, as in `f"/other/{p}"`, is not in the code.
+    if (this.literals.some((l) => new RegExp(`\\{[^{}]*${alone(given)}`).test(l.body))) return false;
+    const uses = [...this.code.matchAll(new RegExp(alone(given), "g"))].slice(1);
+    return (
+      uses.length > 0 &&
+      uses.every((m) => {
+        const end = m.index + given.length;
+        return opens(this.code.slice(Math.max(0, m.index - 40), m.index), this.code.slice(end, end + 40));
+      })
+    );
+  }
+
+  /** Whether the text names a directory that does not hold this file, where a file of the same name could go. */
+  private namesElsewhere(target: Target): boolean {
+    this.elsewhere ??=
+      MAKES_TEMP.test(this.code) ||
+      USES_HOME.test(this.code) ||
+      this.literals.some((l) => {
+        if (l.body === "HOME") return true;
+        if (l.body.includes("\n")) return false;
+        // `os.system("cd /other && cp a b")`
+        if (/(?:^|[\s;&(])(?:cd|pushd)\s/.test(l.body)) return true;
+        if (!/^(?:\/[\w.@{$-]|~\/|~$)/.test(l.body) || SYSTEM.test(l.body)) return false;
+        const lead = this.lead(l, 60);
+        // The second part of a path goes to this file only when the file's own path has it.
+        if (/\+\s*$/.test(lead)) return !`/${target.rel}/`.includes(l.body.replace(/\/*$/, "/"));
+        if (!/[{$%]/.test(l.body) && this.isOpened(l, lead)) return false;
+        const hole = l.body.search(/[{$%]/);
+        const shown = hole < 0 ? l.body : l.body.slice(0, l.body.lastIndexOf("/", hole));
+        const full = resolve(home(shown === "" ? "/" : shown));
+        return !target.is(full) && !target.isUnder(full);
       });
+    return this.elsewhere;
   }
 
-  /** The quote that opens the string which `at` stands in, on the same line, or -1. */
-  private openingQuote(at: number): number {
-    let braces = 0;
-    for (let i = at - 1; i >= 0; i--) {
-      const c = this.text[i]!;
-      if (c === "\n") return -1;
-      if (c === "}") braces++;
-      else if (c === "{" && braces > 0) braces--;
-      else if (braces === 0 && (c === '"' || c === "'" || c === "`")) return i;
+  /** Whether a string before this one, joined to it, holds a directory that is not on the way to the file. */
+  private passesElsewhere(literal: Literal, target: Target): boolean {
+    let next = literal;
+    let commas = false;
+    let last = this.literals.indexOf(literal);
+    // More pieces than this are a list of files and not one path.
+    for (const least = Math.max(0, last - PIECES); last > least;) {
+      const piece = this.literals[--last]!;
+      const between = this.code.slice(piece.end, next.at).replace(/(?<![\w$])[rbfu]{1,2}$/i, "");
+      if (!/^\s*[)\]]*\s*[+/,][\s\w$.()[\]+/,]*$/.test(between)) return false;
+      commas ||= between.includes(",");
+      const body = piece.body.replace(/^\/+|\/+$/g, "");
+      const leads = body !== "" && !/^[/~]/.test(piece.body.trim()) && !`/${target.rel}/`.includes(`/${body}/`);
+      const suffix = /\+\s*$/.test(this.lead(piece, 60)) && !`/${target.rel}/`.includes(`/${body}/`);
+      // `["b.ts", "a.ts"]` and `put("b.ts", "a.ts")` are two paths. Only a call that joins makes one of them.
+      if ((leads || suffix) && (!commas || JOINED_WITH.test(this.lead(piece, 200)))) return true;
+      next = piece;
     }
-    return -1;
+    return false;
   }
 
-  /** Where the expression begins that the string at `quote` is the last part of. */
-  private expressionStart(quote: number): number {
-    const { text } = this;
-    const least = Math.max(0, quote - SPAN);
-    const space = (i: number): number => {
-      while (i > least && /\s/.test(text[i - 1]!)) i--;
-      return i;
-    };
-    /** The start of the operand that ends before `i`: a name with its calls, a string, or brackets. */
-    const operand = (i: number): number => {
-      while (i > least) {
-        const c = text[i - 1];
-        if (c === ")" || c === "]") {
-          const open = this.bracket(i - 1, least);
-          if (open < 0) return i;
-          i = open;
-        } else if (c === '"' || c === "'" || c === "`") {
-          const open = text.lastIndexOf(c, i - 2);
-          if (open < least) return i;
-          i = open;
-          while (i > least && /[rbfuRBFU]/.test(text[i - 1]!)) i--;
-          return i;
-        } else if (c !== undefined && /[\w$.]/.test(c)) {
-          while (i > least && /[\w$.]/.test(text[i - 1]!)) i--;
-        } else return i;
-        if (!/[)\]\w$]/.test(text[i - 1] ?? "")) return i;
-      }
-      return i;
-    };
-    let start = quote;
-    while (start > least && /[rbfuRBFU]/.test(text[start - 1]!)) start--;
-    // Where the expression is known to begin. A call that is not read, as in `join(root, basename("src/a.ts"))`, belongs
-    // to it only when something stands before the call that it is joined to.
-    let sure = start;
-    for (;;) {
-      const i = space(start);
-      const c = text[i - 1];
-      if (c === "+" || c === "/") {
-        const end = space(i - 1);
-        const begin = operand(end);
-        if (begin === end) return sure;
-        start = sure = begin;
-        continue;
-      }
-      if (c === "," || c === "(") {
-        const open = c === "(" ? i - 1 : this.bracket(i - 1, least);
-        if (open < 0 || text[open] !== "(") return sure;
-        const begin = operand(open);
-        const name = text.slice(begin, open);
-        // Brackets that only hold a part together: `Path(root) / ("src/a.ts")`.
-        if (name === "" && c === "(") {
-          if (sure === start) sure = open;
-          start = open;
-          continue;
-        }
-        if (!JOINS.test(name) && !/\.joinpath$/.test(name)) {
-          if (c === "," || begin === open) return sure;
-          start = begin;
-          continue;
-        }
-        start = sure = begin;
-        continue;
-      }
-      return sure;
-    }
-  }
-
-  /** The bracket that is open at `at`, read backwards. Strings on the way are passed over. */
-  private bracket(at: number, least: number): number {
-    const { text } = this;
-    let depth = /[)\]}]/.test(text[at]!) ? 0 : 1;
-    for (let i = at; i >= least; i--) {
-      const c = text[i]!;
-      if (c === '"' || c === "'" || c === "`") {
-        const open = text.lastIndexOf(c, i - 1);
-        if (open < least) return -1;
-        i = open;
-      } else if (/[)\]}]/.test(c)) depth++;
-      else if (/[([{]/.test(c) && --depth === 0) return i;
-    }
-    return -1;
-  }
-}
-
-/** Blanks the comments and the strings of a text, and keeps every place where it is. */
-function codeOf(text: string, python: boolean): string {
-  const skip = python
-    ? /#[^\n]*|("""|''')[^]*?(?:\1|$)|"(?:\\[^]|[^"\\\n])*"?|'(?:\\[^]|[^'\\\n])*'?/g
-    : /\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|`(?:\\[^]|[^`\\])*`?|"(?:\\[^]|[^"\\\n])*"?|'(?:\\[^]|[^'\\\n])*'?/g;
-  return text.replace(skip, (part) => part.replace(/[^\n]/g, " "));
-}
-
-/** The calls of a function, up to the bracket. */
-const callOf = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$&")}\\s*\\(`, "g");
-
-/** A name that is given a value. */
-const ASSIGNS = /(^|[\n;{]|\b(?:const|let|var)\s)[ \t]*([A-Za-z_$][\w$]*)[ \t]*(?::[^=\n;]*)?=(?![=>])/g;
-
-/** Goes on from `at` to where `stop` holds outside of strings and brackets, or to the end of the text. */
-function scan(text: string, at: number, end: number, stop: (c: string) => boolean): number {
-  let depth = 0;
-  for (let i = at; i < end; i++) {
-    const c = text[i]!;
-    if (depth === 0 && stop(c)) return i;
-    if (c === '"' || c === "'" || c === "`") {
-      for (i++; i < end && text[i] !== c; i++) if (text[i] === "\\") i++;
-    } else if (/[([{]/.test(c)) depth++;
-    else if (/[)\]}]/.test(c)) depth--;
-  }
-  return end;
-}
-
-const comma = (text: string, at: number, end: number): number => scan(text, at, end, (c) => c === ",");
-
-/** The bracket that closes the one before `at`, or -1. */
-function closing(text: string, at: number): number {
-  const i = scan(text, at, text.length, (c) => /[)\]}]/.test(c));
-  return i < text.length ? i : -1;
-}
-
-const home = (path: string): string => (/^~(?=\/|$)/.test(path) ? homedir() + path.slice(1) : path);
-
-/** Reads one expression from the left. What it does not know is a value that the text does not show. */
-class Reader {
-  private readonly script: ScriptText;
-  private readonly source: string;
-  private readonly at: number;
-  private readonly depth: number;
-  private readonly variable: (name: string) => Value;
-  private i: number;
-
-  constructor(
-    script: ScriptText,
-    source: string,
-    from: number,
-    at: number,
-    depth: number,
-    variable: (name: string) => Value = (name) => script.lookup(name, at, depth),
-  ) {
-    this.script = script;
-    this.source = source;
-    this.i = from;
-    this.at = at;
-    this.depth = depth;
-    this.variable = variable;
-  }
-
-  private space(lines: boolean): void {
-    const blank = lines ? /\s/ : /[ \t]/;
-    while (this.i < this.source.length && blank.test(this.source[this.i]!)) this.i++;
-  }
-
-  /** Whether nothing follows that belongs to the statement. */
-  ended(): boolean {
-    this.space(false);
-    return /^(?:$|[\n;,)}#]|\/\/)/.test(this.source.slice(this.i, this.i + 2));
-  }
-
-  done(): boolean {
-    this.space(true);
-    // `{path:>10}`: what follows the colon says how the value is printed.
-    return this.i >= this.source.length || this.source[this.i] === ":";
-  }
-
-  expression(inside = false): Value {
-    let value = this.term(inside);
-    for (;;) {
-      this.space(inside);
-      const c = this.source[this.i];
-      if ((c !== "+" && c !== "/") || (c === "/" && this.source[this.i + 1] === "/")) return value;
-      this.i++;
-      value = append(value, this.term(true), c === "/" ? "under" : "text");
-    }
-  }
-
-  private term(inside: boolean): Value {
-    this.space(inside);
-    const { source } = this;
-    HOME.lastIndex = this.i;
-    const homeAt = HOME.exec(source);
-    if (homeAt) {
-      this.i += homeAt[0].length;
-      return this.members(known(homedir()), "");
-    }
-    const quoted = /[rbfuRBFU]{0,2}(["'`])/y;
-    quoted.lastIndex = this.i;
-    const open = quoted.exec(source);
-    if (open) {
-      const from = this.i + open[0].length;
-      let to = from;
-      while (to < source.length && source[to] !== open[1]) to += source[to] === "\\" ? 2 : 1;
-      this.i = Math.min(to + 1, source.length);
-      const body = source.slice(from, to);
-      const dollar = open[1] === "`";
-      const { script, at, depth } = this;
-      if (source.startsWith(".format(", this.i)) {
-        const start = this.i + 8;
-        const end = closing(source, start);
-        const placed: Value[] = [];
-        const named = new Map<string, Value>();
-        for (let i = start; i < end; i = comma(source, i, end) + 1) {
-          const part = source.slice(i, comma(source, i, end));
-          const name = /^\s*(\w+)\s*=(?!=)/.exec(part);
-          const value = script.evaluate(name ? part.slice(name[0].length) : part, at, depth);
-          if (name) named.set(name[1]!, value);
-          else placed.push(value);
-        }
-        this.i = end < 0 ? source.length : end + 1;
-        return this.members(template(script, body, false, at, depth, { placed, named }), "");
-      }
-      const holes = dollar || /f/i.test(open[0].slice(0, -1));
-      return this.members(holes ? template(script, body, dollar, at, depth) : known(body), "");
-    }
-    if (source[this.i] === "(") {
-      this.i++;
-      const value = this.expression(true);
-      this.space(true);
-      if (this.i < source.length && source[this.i] !== ")") return UNSHOWN;
-      this.i++;
-      return this.members(value, "");
-    }
-    const word = /[A-Za-z_$][\w$]*/y;
-    word.lastIndex = this.i;
-    const name = word.exec(source);
-    if (!name) return UNSHOWN;
-    this.i += name[0].length;
-    return this.members(null, name[0]);
-  }
-
-  /** Reads what hangs on a term: `.parent`, `.join(…)`, `[1]`. `value` is null while `name` is only a name. */
-  private members(value: Value | null, name: string): Value {
-    const { source } = this;
-    const own = (): Value => value ?? (name.includes(".") ? UNSHOWN : this.variable(name));
-    for (;;) {
-      const c = source[this.i];
-      if (c === ".") {
-        const member = /\.([A-Za-z_$][\w$]*)/y;
-        member.lastIndex = this.i;
-        const m = member.exec(source);
-        if (!m) return own();
-        this.i += m[0].length;
-        const called = source[this.i] === "(";
-        const empty = called && /^\(\s*\)/.test(source.slice(this.i, this.i + 20));
-        if (empty && KEEPS.test(m[1]!)) {
-          value = own();
-          this.i = source.indexOf(")", this.i) + 1;
-        } else if (!called && m[1] === "parent") {
-          value = parentOf(own());
-        } else if (called && m[1] === "joinpath") {
-          value = append(own(), this.args("under"), "under");
-        } else if (value !== null) {
-          // `require("path").join(…)`: the call decides, and not what it hangs on.
-          value = called && JOINS.test(m[1]!) ? this.args(this.joinOf(m[1]!)) : this.unknownOf(value, called);
-        } else name += m[0];
-      } else if (c === "(") {
-        if (value !== null) {
-          this.args("after");
-          value = UNSHOWN;
-        } else if (/(?:^|\.)dirname$/.test(name)) {
-          value = parentOf(this.args("after"));
-        } else if (/(?:^|\.)basename$/.test(name)) {
-          value = this.args("after").flatMap((r) => (r.path === "" ? UNSHOWN : known(basename(r.path))));
-        } else {
-          const args = this.args(this.joinOf(name));
-          value = JOINS.test(name) ? args : UNSHOWN;
-        }
-      } else if (c === "[") {
-        this.args("after");
-        value = UNSHOWN;
-      } else return own();
-    }
-  }
-
-  /** A path on which something is done that is not read here. It stays in the directory where it was. */
-  private unknownOf(value: Value, called: boolean): Value {
-    if (called) this.args("after");
-    return value.flatMap((r) => append(r.open ? [r] : parentOf([r]), UNSHOWN, "after"));
-  }
-
-  /** `path.join` of Node puts its parts one after another. The others start again at a path from the root. */
-  private joinOf(name: string): Join {
-    return /(?:^|\.)join$/.test(name) && !this.script.python ? "after" : "under";
-  }
-
-  /** The arguments of a call, joined into one path, and the place after its bracket. */
-  private args(join: Join): Value {
-    const { source } = this;
-    this.i++;
-    let value: Value | null = null;
-    for (;;) {
-      this.space(true);
-      const c = source[this.i];
-      if (c === undefined) return value ?? UNSHOWN;
-      if (c === ")" || c === "]") {
-        this.i++;
-        return value ?? UNSHOWN;
-      }
-      if (c === ",") {
-        this.i++;
-        continue;
-      }
-      const from = this.i;
-      const next = this.expression(true);
-      value = value === null ? next : append(value, next, join);
-      this.space(true);
-      if (this.i < source.length && !/[,)\]]/.test(source[this.i]!)) {
-        this.skipArgument();
-        value = append(value, UNSHOWN, "after");
-      }
-      if (this.i === from) this.i++;
-    }
-  }
-
-  /** Goes on to the end of an argument that cannot be read. */
-  private skipArgument(): void {
-    let depth = 0;
-    for (; this.i < this.source.length; this.i++) {
-      const c = this.source[this.i]!;
-      if (/[([{]/.test(c)) depth++;
-      else if (depth === 0 && /[,)\]]/.test(c)) return;
-      else if (/[)\]}]/.test(c)) depth--;
-    }
+  private moves(): Move[] {
+    return [...this.code.matchAll(CHANGES_DIR)].map((m) => {
+      const literal = this.literals.find((l) => l.at >= m.index && l.at <= m.index + m[0].length);
+      const dir = literal && /^\s*\)/.test(this.code.slice(literal.end, literal.end + 20)) ? home(literal.body) : "";
+      return { at: m.index, to: isAbsolute(dir) ? dir : null };
+    });
   }
 }

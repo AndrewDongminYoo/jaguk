@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, normalize, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { blame, findRepo, repoName } from "./git.ts";
 import type { CommitInfo, Repo } from "./git.ts";
 import { splitLines } from "./patch.ts";
@@ -8,6 +8,7 @@ import type { Credit, Evidence, ReplayEvent } from "./replay.ts";
 import type { Hunk } from "./types.ts";
 import type { CmdRow, EditMeta, EditRow, Store } from "./store.ts";
 import { ScriptText } from "./script-path.ts";
+import type { Target } from "./script-path.ts";
 import { readCommand, resolveIn, writtenFiles } from "./shell.ts";
 import type { Segment } from "./shell.ts";
 import { segmentKinds } from "./suspects.ts";
@@ -340,77 +341,6 @@ function concerns(store: Store, repo: Repo | null, paths: readonly string[], tex
   return [...dirs].some((dir) => inCheckout(store, repo, dir));
 }
 
-/** What is known of the file that is asked about. */
-interface Target {
-  /** Whether a full path is this file, here or in another checkout of its repository. */
-  is: (path: string) => boolean;
-  /** Whether the file's own path ends with a relative one. */
-  endsWith: (path: string) => boolean;
-  /** Whether the file lies somewhere in a directory. */
-  isUnder: (dir: string) => boolean;
-}
-
-/** A place in a script where it goes to another directory. `to` is null when the directory is not written out. */
-interface Move {
-  at: number;
-  to: string | null;
-}
-
-/** A script that makes a temporary directory may write its files there, under any name. */
-const MAKES_TEMP = /\b(mkdtemp|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTemporaryFile)\b/;
-
-/** A script that goes to another directory writes a relative name there. The directory is known when it is written out. */
-const CHANGES_DIR = /\bchdir\(\s*(?:(["'])(\/[^"'\n]*)\1\s*\))?/g;
-
-/**
- * Whether a script that ran in `cwd` and names a file called `name` can mean this file.
- * A full path can only when it is one of this file's own. `src/script-path.ts` reads the path that the script builds.
- * A relative path is read from the directory that the script last went to, and from `cwd` before that. Where the script
- * goes to a directory that is not written out, as in `os.chdir(target)`, only a full path says which file is meant.
- * A script that never changes its directory may still be run for another one, so there the end of the path is enough.
- * A place where the name is joined to a temporary directory does not count: on the same line, as in
- * `open(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w")`, or through a name that was given one, as in
- * `d = tempfile.mkdtemp()` and then `open(os.path.join(d, "tsconfig.json"), "w")`.
- */
-function scriptCanMean(text: string, cwd: string, name: string, target: Target): boolean {
-  const script = new ScriptText(text);
-  const moves: Move[] = [...text.matchAll(CHANGES_DIR)]
-    .filter((m) => script.code[m.index] !== " ")
-    .map((m) => ({ at: m.index, to: m[2] ?? null }));
-  const temps = new Set<string>();
-  for (const line of text.split("\n")) {
-    if (!MAKES_TEMP.test(line)) continue;
-    const given =
-      /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*=(?!=)/.exec(line) ?? /\bas\s+([A-Za-z_]\w*)\s*:/.exec(line);
-    if (given) temps.add(given[1]!);
-  }
-  const inTemp = (line: string): boolean =>
-    MAKES_TEMP.test(line) || (temps.size > 0 && line.split(/\W+/).some((word) => temps.has(word)));
-
-  let any = false;
-  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
-    const end = at + name.length;
-    if (end < text.length && /[\w-]/.test(text[end]!)) continue;
-    let start = at;
-    while (start > 0 && /[\w@.+\-/~$]/.test(text[start - 1]!)) start--;
-    any = true;
-    const line = text.slice(text.lastIndexOf("\n", at) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
-    if (inTemp(line)) continue;
-    const move = moves.findLast((m) => m.at < at);
-    for (const { path, under } of script.pathsAt(start, end)) {
-      if (under !== null) {
-        if (target.isUnder(under) && target.endsWith(path)) return true;
-      } else if (isAbsolute(path)) {
-        if (target.is(resolve(path))) return true;
-      } else if (move) {
-        if (move.to !== null && target.is(resolve(move.to, path))) return true;
-      } else if (target.endsWith(path) || (cwd !== "" && target.is(resolve(cwd, path)))) return true;
-    }
-  }
-  // A script that gets the file's name as an argument does not hold it.
-  return !any && moves.length === 0;
-}
-
 /** Programs that print their own arguments or their own input. */
 const PRINTS = /^(?:(?:sudo|command)\s+)*(?:echo|printf|cat)(\s|$)/;
 
@@ -464,10 +394,11 @@ function writtenText(
       const inline = segment.argv.findIndex((w) => w === "-c" || w === "-e" || w === "--eval");
       const texts = [...segment.bodies, ...named.map(([, text]) => text)];
       if (inline >= 0 && segment.argv[inline + 1] !== undefined) texts.push(segment.argv[inline + 1]!);
+      const language = /^python3?$/.test(program) ? true : program === "" ? undefined : false;
       const writers = new Set<string>();
       for (const text of texts) {
         const shell = /^(bash|sh|zsh)$/.test(program);
-        if (!shell && !scriptCanMean(text, segment.dir ?? "", name, target)) continue;
+        if (!shell && !new ScriptText(text, language).canMean(name, segment.dir ?? "", target)) continue;
         // A shell script writes the way a command line does, and its paths are read the same way.
         const wrote = shell
           ? depth < 2
@@ -543,12 +474,18 @@ function creditScripted(
       full.endsWith(`/${rel}`) &&
       sameRepository(store, repo, full.slice(0, -(rel.length + 1))));
   const target: Target = {
+    rel: repo && rel !== "" && !rel.startsWith("..") ? rel : name,
     is: isOurs,
-    endsWith: (tail) => {
-      const end = normalize(tail).replace(/^(?:\.\.\/)+/, "");
-      return paths.some((p) => p.endsWith(`/${end}`));
+    isUnder: (dir) => {
+      if (repo === null) return paths.some((p) => p.startsWith(`${dir}/`));
+      // From the directory up to the top of a checkout: what lies between them must be the way to the file.
+      for (let top = dir; top.length > 1; top = dirname(top)) {
+        const way = dir.slice(top.length + 1);
+        if ((way === "" || rel.startsWith(`${way}/`)) && sameRepository(store, repo, top)) return true;
+      }
+      return false;
     },
-    isUnder: (dir) => pathAliases(resolve(dir)).some((d) => paths.some((p) => p.startsWith(`${d}/`))),
+    endsWith: (tail) => paths.some((p) => p.endsWith(`/${tail}`)),
   };
 
   const standIn = (cmd: CmdRow, tool: string): EditMeta => ({

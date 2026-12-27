@@ -1253,120 +1253,149 @@ test("a path that hangs on a variable is read like a relative name, not like a p
   }
 });
 
-test("a script that writes a file of this name in a directory it writes out elsewhere is not credited", () => {
+test("a script that names another directory is credited only where its path is read whole", () => {
   const line = "export const DEFAULT_MINUTES = 3;";
   const dir = project("built", "src/timer.ts", `${line}\n`, { repo: true });
   const file = join(dir, "src/timer.ts");
   const py = (body: string): string => `python3 - "$PWD" <<'PY'\n${body}\nPY`;
   const js = (body: string): string => `node - "$PWD" <<'JS'\n${body}\nJS`;
-  const write = `"w").write("${line}\\n")`;
-  // `ROOT` is another project first, and must stay unknown. Then it is this checkout, and must be credited.
-  const forms = [
-    py(`root = "ROOT"\nopen(f"{root}/src/timer.ts", ${write}`),
-    py(`root = "ROOT"\nopen(root + "/src/timer.ts", ${write}`),
-    py(`base = "ROOT"\nroot = base + "/src"\nopen(f"{root}/timer.ts", ${write}`),
-    py(`import os\nroot = "ROOT"\nopen(os.path.join(root, "src/timer.ts"), ${write}`),
-    py(`import os\nopen(os.path.join(\n  "ROOT",\n  "src/timer.ts"), ${write}`),
-    py(`from pathlib import Path\nroot = Path("ROOT")\n(root / "src" / "timer.ts").write_text("${line}\\n")`),
-    py(`from pathlib import Path\nroot = Path("ROOT")\nroot.joinpath("src/timer.ts").write_text("${line}\\n")`),
-    py(`for root in ["ROOT", "/work/b"]:\n  open(f"{root}/src/timer.ts", ${write}`),
-    py(`def put(root):\n  open(f"{root}/src/timer.ts", ${write}\nput("ROOT")`),
-    py(`import os\nos.chdir("/work/c")\nroot = "ROOT"\nopen(f"{root}/src/timer.ts", ${write}`),
-    `python3 -c 'root = "ROOT"; open(f"{root}/src/timer.ts", "w").write("${line}")'`,
-    js(`const root = "ROOT";\nrequire("fs").writeFileSync(\`\${root}/src/timer.ts\`, "${line}\\n");`),
-    js(`const d = "ROOT";\nrequire("fs").writeFileSync(require("path").join(d, "src/timer.ts"), "${line}\\n");`),
-  ];
-  const by = (command: string): string | null => {
+  const by = (command: string, cwd = dir): string | null => {
     const store = new Store(":memory:");
     try {
-      record(store, "s", { cmds: [{ ts: minute(10), cwd: dir, command }] });
+      record(store, "s", { cmds: [{ ts: minute(10), cwd, command }] });
       return authors(store, file)[0]!;
     } finally {
       store.close();
     }
   };
-  for (const form of forms) {
-    assert.equal(by(form.replace("ROOT", "/work/a")), null, form);
-    assert.equal(by(form.replace("ROOT", dir)), "s", form);
-  }
-  // Another path in the script does not speak for the variable, and a parameter hides a name outside its function.
-  const here = `open(f"{root}/src/timer.ts", ${write}`;
-  const pairs: Array<[string, string]> = [
-    [`log = "LOG"\nfor root in ["ROOT"]:\n  ${here}`, "for"],
-    [`roots = ["ROOT", "/work/b"]\nlog = "LOG"\nfor root in roots:\n  ${here}`, "for over a name"],
-    [`root = "LOG"\ndef put(root):\n  ${here}\nput("ROOT")`, "parameter"],
-    [`def put(text, root="LOG"):\n  ${here}\nput("x", root="ROOT")`, "named argument"],
-    [`def put():\n  ${here}\nroot = "ROOT"\nput()\nlog = "LOG"`, "outer name"],
-    [`root = "LOG"\ndef put():\n  ${here}\nroot = "ROOT"\nput()`, "the outer name when it is called"],
-    [
-      `root = "LOG"\ndef put():\n  ${here}\ndef all():\n  put()\nroot = "ROOT"\nall()`,
-      "a call through another function",
-    ],
-    [`import os\nlog = "LOG"\nopen(os.path.join("ROOT", ("src/timer.ts")), ${write}`, "brackets in a call"],
-    [
-      `from pathlib import Path\nlog = "LOG"\n(Path("ROOT") / ("src/timer.ts")).write_text("${line}\\n")`,
-      "brackets after a slash",
-    ],
-    [`def put(root="ROOT", text=""):\n  ${here}\nput(text="LOG")`, "a parameter that keeps its standard value"],
-    [`import os\nroot = "ROOT"\nlog = "LOG"\nos.system(f"cp new.ts {root}/src/timer.ts")\n# ${write}`, "a command"],
-    [
-      `import os\nopen(os.path.join("ROOT", "src", os.path.basename("src/timer.ts")), ${write}\n# LOG`,
-      "a name in a call",
-    ],
-    [`root = "LOG"\nopen("{root}/src/timer.ts".format(root="ROOT"), ${write}`, "a named format argument"],
-    [`def put(root):\n  ${here}\n# put("LOG")\nnote = 'put("LOG")'\nput("ROOT")`, "calls that do not run"],
-    [`def other():\n  root = "LOG"\nroot = "ROOT"\ndef more():\n  root = "LOG"\n${here}`, "local names of others"],
-    [`root = "ROOT"\nlog = "LOG"\nopen("{}/src/timer.ts".format(root), ${write}`, "format"],
-    [`import os\nopen(os.path.join("LOG", "ROOT/src/timer.ts"), ${write}`, "an absolute part starts again"],
+  const write = `"w").write("${line}\\n")`;
+  const here = `open(root + "/src/timer.ts", ${write}`;
+  const put = `require("fs").writeFileSync(root + "/src/timer.ts", "${line}\\n");`;
+
+  // REAL is where the script writes, and LOG is another directory that it names. These forms are read whole, so the
+  // session is named when REAL is this checkout, whatever LOG is, and never when only LOG is.
+  const read = [
+    py(`log = "LOG"\nopen("REAL/src/timer.ts", ${write}`),
+    py(`log = "LOG"\nroot = "REAL"\n${here}`),
+    py(`log = "LOG"\nroot = "REAL"\nopen(f"{root}/src/timer.ts", ${write}`),
+    py(`import os\nlog = "LOG"\nroot = "REAL"\nopen(os.path.join(root, "src/timer.ts"), ${write}`),
+    py(`import os\nlog = "LOG"\nopen(os.path.join(\n  "REAL",\n  "src/timer.ts"), ${write}`),
+    py(`from pathlib import Path\nlog = "LOG"\nroot = Path("REAL")\n(root / "src/timer.ts").write_text("${line}\\n")`),
+    py(`from pathlib import Path\nlog = "LOG"\n(Path("REAL") / "src/timer.ts").write_text("${line}\\n")`),
+    `python3 -c 'log = "LOG"; root = "REAL"; open(f"{root}/src/timer.ts", "w").write("${line}")'`,
+    js(`const log = "LOG";\nconst root = "REAL";\n${put}`),
+    js(`const log = "LOG";\nconst root = "REAL";\n${put.replace('root + "/src/timer.ts"', "`${root}/src/timer.ts`")}`),
+    js(
+      `const log = "LOG";\nconst root = "REAL";\n${put.replace('root + "/src/timer.ts"', 'require("path").join(root, "src/timer.ts")')}`,
+    ),
   ];
-  for (const [body, what] of pairs) {
-    assert.equal(by(py(body.replaceAll("LOG", dir).replace("ROOT", "/work/a"))), null, what);
-    assert.equal(by(py(body.replaceAll("LOG", "/work/a").replace("ROOT", dir))), "s", what);
+  for (const form of read) {
+    assert.equal(by(form.replace("REAL", dir).replace("LOG", "/work/a")), "s", form);
+    assert.equal(by(form.replace("REAL", "/work/a").replace("LOG", dir)), null, form);
   }
-  const copy = `require("fs").writeFileSync(require("path").join("/backup", "${dir}/src/timer.ts"), "${line}\\n");`;
-  assert.equal(by(js(copy)), null);
-  // Nothing says which of the two the function sees.
-  const either = `root = "${dir}"\ndef put():\n  ${here}\nroot = "/work/a"\nregister(put)`;
-  assert.equal(by(py(either)), null);
-  // A name with a space keeps the directory that it is joined to.
+
+  // A pattern with a backtick does not open a string.
+  assert.equal(by(js(`const q = /\`/g;\nconst log = "/work/a";\nconst root = "${dir}";\n${put}`)), "s");
+
+  // These are not read whole. With another directory in the text nobody is named, wherever that directory stands.
+  const unread = [
+    py(`import os\nrel = "src/timer.ts"\nopen(os.path.join("REAL", rel), ${write}`),
+    py(`base = "REAL"\nroot = "LOG"\nopen(base + root + "/src/timer.ts", ${write}`),
+    py(`root = "LOG"\nplace = make("REAL")\nput(place.write("x"), root, "src/timer.ts", "${line}\\n")`),
+    py(`for f in ["src/timer.ts"]:\n  open("REAL/" + f, ${write}`),
+    py(`root = "REAL"\nrun(\n    root="LOG",\n)\n${here}`),
+    py(`root = "LOG"\nroot, x = "REAL", 1\n${here}`),
+    py(`root = "LOG"\nif True: root = "REAL"\n${here}`),
+    py(`root = "LOG"\nroot += "REAL"\n${here}`),
+    py(`def main():\n  root = make("REAL")\n  t = """\nhello\n"""\n  ${here}\nmain()`),
+    py(
+      `def write(root, t):\n  with open(root + "/src/timer.ts", "w") as f:\n    f.write(t)\nwrite("REAL", "${line}\\n")`,
+    ),
+    py(`for root in ["LOG"] + ["REAL"]:\n  ${here}`),
+    py(`for root in [\n  "REAL",  # don't move\n]:\n  ${here}`),
+    py(`root = "REAL/"\nopen(root.rstrip("/") + "/src/timer.ts", ${write}`),
+    py(`root = "LOG"\nwith place("REAL") as root:\n  ${here}`),
+    py(`def a():\n  dirs = ["LOG"]\ndef b(dirs):\n  for root in dirs:\n    ${here}\nb(["REAL"])`),
+    py(`root = "REAL"\nopen("%s/src/timer.ts" % root, ${write}`),
+    py(`root = "LOG"\nopen("{root}/src/timer.ts".format(root="REAL"), ${write}`),
+    py(`open("REAL/"\n  "src/timer.ts", ${write}`),
+    py(`root = "REAL"\nopen("/".join([root, "src/timer.ts"]), ${write}`),
+    py(`from pathlib import Path\nroot = Path("REAL")\n(root / "src" / "timer.ts").write_text("${line}\\n")`),
+    py(`import os\nos.system("cd REAL && cp n src/timer.ts")\n# ${write}`),
+    py(`import os\nroot = os.path.expanduser("~/a")\nbase = root\nopen(base + "/src/timer.ts", ${write}`),
+    js(`const root = "REAL".split("/").join("/");\n${put}`),
+    js(`const root = "LOG";\n["REAL"].forEach((root) => ${put.slice(0, -1)});`),
+    js(`const root = "LOG";\n{\n  const root = "REAL";\n  ${put}\n}`),
+    js(`let root = "LOG";\nfunction init() {\n  root = "REAL";\n}\ninit();\n${put}`),
+    js(`const root = "REAL"\n  + "/x";\n${put}`),
+    js(`const q = /\`/g;\nconst root = make("REAL");\n${put}`),
+    js(`require("fs").writeFileSync(require("path").join("/backup", "LOG/src/timer.ts"), "${line}\\n"); // REAL`),
+  ];
+  for (const form of unread) assert.equal(by(form.replace("REAL", "/work/a").replace("LOG", dir)), null, form);
+
+  // With no other directory in the text, the directory of the command decides.
+  const open = [
+    py(`for f in ["src/timer.ts"]:\n  open(f, ${write}`),
+    py(`import sys\nroot = sys.argv[1]\nfor f in ["src/timer.ts"]:\n  open(root + "/" + f, ${write}`),
+    py(`import sys\nopen("%s/src/timer.ts" % sys.argv[1], ${write}`),
+    py(`import os\nopen(os.path.join("src", "timer.ts"), ${write}`),
+    py(`for f in ["src/other.ts", "lib/b.ts", "src/timer.ts"]:\n  open(f, ${write}`),
+  ];
+  for (const form of open) {
+    assert.equal(by(form), "s", form);
+    assert.equal(by(form, "/work/a"), null, form);
+  }
+  // A value from the command line, a file that is only read, and a name that is opened as it stands decide alone.
+  assert.equal(by(py(`import sys\nlog = "/work/a"\nroot = sys.argv[1]\n${here}`)), "s");
+  assert.equal(by(py(`log = "/work/a"\nopen("src/timer.ts", ${write}`)), "s");
+  assert.equal(by(py(`t = open("/work/a/new.txt").read()\nfor f in ["src/timer.ts"]:\n  open(f, ${write}`)), "s");
+  // Another directory of this repository is another directory.
+  assert.equal(by(py(`for root in ["${dir}/packages/a"]:\n  ${here}`)), null);
+  assert.equal(by(py(`root = "${dir}" + "/packages/a"\n${here}`)), null);
+  assert.equal(by(js(`const root = "${dir}"\n  + "/packages/a";\n${put}`)), null);
+  assert.equal(by(py(`for d in ["${dir}/src"]:\n  open(d + "/timer.ts", ${write}`)), "s");
+  // A piece in the middle leads to another directory, and may do so when it is not shown.
+  assert.equal(by(py(`import os\nopen(os.path.join("${dir}", "lib", "src/timer.ts"), ${write}`)), null);
+  assert.equal(by(py(`import sys\nopen(sys.argv[1] + "/lib" + "/src/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`for d in ["lib"]:\n  open(f"${dir}/{d}/src/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`root = "prod"\nopen(f"/other/{root}/src/timer.ts", ${write}`)), null);
+  // Text that is only put together has no `/` of its own.
+  assert.equal(by(py(`root = "${dir}"\nopen(root + "src/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`root = "${dir}"\nopen(f"{root}src/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`root = "${dir}/"\nopen(root + "src/timer.ts", ${write}`)), "s");
+  // A path with a space in it is one path.
   const spaced = project("spaced", "my folder/timer.ts", `${line}\n`, { repo: true });
-  for (const [to, who] of [
-    ["/work/a", null],
-    [spaced, "s"],
+  for (const [path, who] of [
+    [`${spaced}/my folder/timer.ts`, "s"],
+    ["my folder/timer.ts", "s"],
+    ["/work/a/my folder/timer.ts", null],
   ] as const) {
     const store = new Store(":memory:");
     try {
-      const command = py(`import os\nopen(os.path.join("${to}", "my folder/timer.ts"), ${write}`);
-      record(store, "s", { cmds: [{ ts: minute(10), cwd: spaced, command }] });
-      assert.deepEqual(authors(store, join(spaced, "my folder/timer.ts")), [who]);
+      record(store, "s", { cmds: [{ ts: minute(10), cwd: spaced, command: py(`open("${path}", ${write}`) }] });
+      assert.deepEqual(authors(store, join(spaced, "my folder/timer.ts")), [who], path);
     } finally {
       store.close();
     }
   }
-  // A long word before the name does not hold the reading up.
-  assert.equal(by(py(`${"x".repeat(5000)} + "/src/timer.ts"\n${"(".repeat(3000)}"src/timer.ts"`)), null);
-  // The last value counts, and the home directory is written out too.
-  assert.equal(by(py(`root = "/work/a"\nroot = "${dir}"\nopen(f"{root}/src/timer.ts", ${write}`)), "s");
-  assert.equal(by(py(`root = "${dir}"\nroot = "/work/a"\nopen(f"{root}/src/timer.ts", ${write}`)), null);
-  assert.equal(by(py(`import os\nroot = os.path.expanduser("~/a")\nopen(f"{root}/src/timer.ts", ${write}`)), null);
+  // The path must end as this file's does.
+  assert.equal(by(py(`import sys\nopen(sys.argv[1] + "/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`for f in ["lib/timer.ts", "."]:\n  open(f, ${write}`)), null);
+  assert.equal(by(py(`open("lib/timer.ts", ${write}`)), null);
+  assert.equal(by(py(`open("timer.ts", ${write}`)), null);
+  assert.equal(by(py(`d = "lib"\nopen(f"{d}/timer.ts", ${write}`)), null);
+  // Where the script went is not known, and neither is the variable.
+  assert.equal(by(py(`import os, sys\nos.chdir(sys.argv[2])\nroot = sys.argv[1]\n${here}`)), null);
+  // A shell script inside a command is read as the shell reads it.
   const before = process.env.HOME;
   process.env.HOME = root;
   try {
-    assert.equal(by(py(`import os\nroot = os.path.expanduser("~/built")\nopen(f"{root}/src/timer.ts", ${write}`)), "s");
-    // A shell script inside a command is read as the shell reads it.
     const shell = (to: string): string => `bash -c 'echo "${line}" > "${to}/src/timer.ts"'`;
     assert.equal(by(shell("$HOME/built")), "s");
     assert.equal(by(shell("$HOME/other")), null);
-    assert.equal(by(shell("$SOMEWHERE")), null);
+    assert.equal(by(`bash -c 'log="/work/a"; echo "${line}" > src/timer.ts'`), "s");
+    assert.equal(by(py(`import os\nroot = os.path.expanduser("~/built")\n${here}`)), "s");
   } finally {
     process.env.HOME = before;
   }
-  // A relative path must end as this file's does.
-  assert.equal(by(py(`open("lib/timer.ts", ${write}`)), null);
-  assert.equal(by(py(`d = "lib"\nopen(f"{d}/timer.ts", ${write}`)), null);
-  // Where the script went is not known, and neither is the variable.
-  assert.equal(
-    by(py(`import os, sys\nos.chdir("/work/a")\nroot = sys.argv[1]\nopen(f"{root}/src/timer.ts", ${write}`)),
-    null,
-  );
 });

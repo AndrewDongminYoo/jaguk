@@ -25,7 +25,7 @@ Use it to look at the output without reading a real transcript.
 | `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                             |
 | `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.                     |
 | `src/shell.ts`       | Reads a command line without running it: here-documents, redirects, `cd`, pipes.                    |
-| `src/script-path.ts` | Reads the path that a Python or JavaScript text builds around a file name. Runs nothing.            |
+| `src/script-path.ts` | Decides whether a script that names a file can mean this one. What it cannot read stays unknown.    |
 | `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.                       |
 | `src/worktrees.ts`   | The worktrees that sessions made with `git worktree add`, read from their commands.                 |
 | `src/commands/*.ts`  | One file for each command. Each has a text output and a JSON output.                                |
@@ -37,6 +37,7 @@ Use it to look at the output without reading a real transcript.
 
 - There is no runtime dependency. Node 24 runs the `.ts` files through type stripping, so use only syntax that can be erased: no enums, no parameter properties, no namespaces. Import with the `.ts` extension.
 - A wrong author is worse than no author. A change that makes more lines attributable needs a test in `test/precision.test.ts` for a line that must stay unknown.
+- `src/script-path.ts` does not follow a program. When it credits a wrong author, make it read less, not more.
 - The page of `jaguk map` loads nothing and parses no data as markup. Its script builds nodes with `textContent`, and uses no template literal, because `src/map-page.ts` holds it in one. The page holds no address at all, not that of a namespace: the end-to-end test looks for one.
 - What the section shows is worked out in `src/strata.ts` and tested there. The page only draws it. A change to how thick a layer is, or to what counts as a layer, belongs in `src/strata.ts` with a test.
 - The index holds private prompts and code. It lives in the cache directory, never in the repository. Do not copy a prompt, a path or a command from a real index into a test, a commit, an issue or a document.
