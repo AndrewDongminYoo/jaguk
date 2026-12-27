@@ -36,3 +36,17 @@ jobs:
       - run: npm run format:check
 
       - run: npm test
+
+  # The hooks run the same check, and only where they are installed.
+  trunk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: trunk-io/trunk-action@e1234e67a86010d61ddac8d8ebf4b783e2ffd2fa # v2.0.0
+        with:
+          check-mode: all
+          timeout-seconds: 300
