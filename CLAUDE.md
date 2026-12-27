@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 `jaguk` links each line of a file to the agent session and the prompt that wrote it.
-`README.md` describes every command, the five kinds of evidence, and the limits.
+`README.md` is for a person who has not decided to use it yet. Keep it short.
+`docs/commands.md` describes every command, and `docs/how-it-works.md` the five kinds of evidence and the limits.
 
 ## Commands
 
