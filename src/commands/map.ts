@@ -175,7 +175,18 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
     })),
     prompts,
     files,
-    section: { bins: 0, cut: 0, stoneLines: 0, stone: [], layers: [], seams: [], traces: [], lead: null, pegs: [] },
+    section: {
+      bins: 0,
+      cut: 0,
+      stoneLines: 0,
+      stone: [],
+      layers: [],
+      seams: [],
+      traces: [],
+      labels: [],
+      lead: null,
+      pegs: [],
+    },
   };
   data.section = buildSection(data.files, data.sessions);
   // A session has the colour of its layer. A seam has the colour of the layer that it lies on.

@@ -24,6 +24,16 @@ export interface Trace {
   bin: number;
 }
 
+export interface Label {
+  /** Null for the stone. */
+  session: number | null;
+  seam: boolean;
+  /** Where the layer meets the wall, as a share of the wall's height from the floor. */
+  mark: number;
+  /** Where its name stands, so that no name lies on another. */
+  text: number;
+}
+
 export interface Section {
   bins: number;
   /** Lines with no session on record that are not drawn. Above zero, the stone at the bottom is not to scale. */
@@ -37,6 +47,8 @@ export interface Section {
   /** Sessions with too few lines for a layer. `over` is how many layers lie under the seam. */
   seams: Array<{ session: number; lines: number; over: number }>;
   traces: Trace[];
+  /** The names at the left wall, from the top down. Where there is no room for all, those with the fewest lines go. */
+  labels: Label[];
   /** The prompt of the thickest layer that left the most lines. */
   lead: { session: number; prompt: number; lines: number } | null;
   /** Where each directory begins, as a share of the section's length. */
@@ -66,6 +78,9 @@ const BASE = 0.42;
  * A session that wrote in one place would stand as a spike, so more of its layer is spread evenly.
  */
 const PEAK = 3;
+
+/** The room that a name at the wall needs, as a share of the wall's height: 15 of 628 pixels on the page. */
+export const LABEL_GAP = 15 / 628;
 
 const SIGMA = 2.4;
 const REACH = 7;
@@ -116,6 +131,23 @@ function density(counts: readonly number[]): number[] {
   // The ends have fewer neighbours, so the mean is taken again. It keeps the area of a layer in proportion to its lines.
   const spreadMean = spread.reduce((n, v) => n + v, 0) / spread.length;
   return spread.map((v) => v / spreadMean);
+}
+
+/** Gives each name its own room between the floor and the top of the wall, as near to its mark as the others allow. */
+function placeLabels(marks: ReadonlyArray<Omit<Label, "text"> & { lines: number }>): Label[] {
+  const room = Math.floor(1 / LABEL_GAP);
+  // The stone keeps its name, then the layers, then the seams.
+  const rank = (m: { session: number | null; seam: boolean }): number => (m.session === null ? 0 : m.seam ? 2 : 1);
+  const kept = [...marks]
+    .sort((a, b) => rank(a) - rank(b) || b.lines - a.lines)
+    .slice(0, room)
+    .sort((a, b) => b.mark - a.mark);
+  const labels = kept.map(({ session, seam, mark }) => ({ session, seam, mark, text: mark }));
+  let above = 1 + LABEL_GAP / 2;
+  for (const l of labels) above = l.text = Math.min(l.text, above - LABEL_GAP);
+  let below = -LABEL_GAP / 2;
+  for (const l of labels.toReversed()) below = l.text = Math.max(l.text, below + LABEL_GAP);
+  return labels;
 }
 
 export function buildSection(files: readonly SectionFile[], sessions: readonly SectionSession[]): Section {
@@ -202,14 +234,37 @@ export function buildSection(files: readonly SectionFile[], sessions: readonly S
   const apart = Math.ceil(BINS / 13);
   for (const p of prompts.slice(0, TRACES)) {
     // Where the prompt's lines are many and its layer is thick, and not on top of another trace.
-    const ranked = p.bins
+    // The places at the two ends are next to the wall, and serve a prompt that has lines nowhere else.
+    const held = p.bins
       .map((count, b) => ({ b, weight: count * thick[p.layer]![b]! }))
-      .filter(({ b }) => b >= 2 && b < BINS - 2)
+      .filter(({ b }) => p.bins[b]! > 0)
       .sort((x, y) => y.weight - x.weight || x.b - y.b);
-    const free = ranked.find(({ b }) => traces.every((t) => Math.abs(t.bin - b) >= apart)) ?? ranked[0];
-    if (!free) continue;
+    const inner = held.filter(({ b }) => b >= 2 && b < BINS - 2);
+    const ranked = inner.length > 0 ? inner : held;
+    const room = (b: number): number => Math.min(...traces.map((t) => Math.abs(t.bin - b)));
+    const free =
+      ranked.find(({ b }) => room(b) >= apart) ??
+      ranked.reduce((best, r) => (room(r.b) > room(best.b) ? r : best), ranked[0]!);
+    // Two marks at one place of one layer would hide each other.
+    if (traces.some((t) => t.layer === p.layer && t.bin === free.b)) continue;
     traces.push({ session: layerSessions[p.layer]!, layer: p.layer, prompt: p.prompt, lines: p.lines, bin: free.b });
   }
+
+  const drawnStone = fit(stone);
+  const layers = layerSessions.map((s, k) => ({ session: s, lines: written[s]!, thick: fit(thick[k]!) }));
+  // The height at the left wall under each layer, and above the last one.
+  const under = [drawnStone[0]!];
+  for (const l of layers) under.push(under.at(-1)! + l.thick[0]!);
+  const labels = placeLabels([
+    ...(stoneLines > 0 ? [{ session: null, seam: false, mark: under[0]! / 2, lines: stoneLines }] : []),
+    ...layers.map((l, k) => ({
+      session: l.session,
+      seam: false,
+      mark: (under[k]! + under[k + 1]!) / 2,
+      lines: l.lines,
+    })),
+    ...seams.map((m) => ({ session: m.session, seam: true, mark: under[m.over]!, lines: m.lines })),
+  ]);
 
   let lead: Section["lead"] = null;
   if (layerSessions.length > 0) {
@@ -222,10 +277,11 @@ export function buildSection(files: readonly SectionFile[], sessions: readonly S
     bins: BINS,
     cut: stoneLines - stoneDrawn,
     stoneLines,
-    stone: fit(stone),
-    layers: layerSessions.map((s, k) => ({ session: s, lines: written[s]!, thick: fit(thick[k]!) })),
+    stone: drawnStone,
+    layers,
     seams,
     traces,
+    labels,
     lead,
     pegs,
   };

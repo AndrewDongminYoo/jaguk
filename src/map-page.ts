@@ -367,25 +367,13 @@ const SCRIPT = String.raw`
   sv("path", { d: grass, stroke: INK2, "stroke-width": 0.9, opacity: 0.8, fill: "none" }, svg);
 
   // The column at the left wall: each layer where it meets the wall, with its letter and the day it began.
-  var marks = [];
-  for (var m = stack.length - 1; m >= 1; m--) {
-    var s = D.sessions[stack[m].code];
-    marks.push({ y: (tops[m][0] + bottoms[m][0]) / 2, label: s.label, when: date(s.first) });
-  }
-  S.seams.forEach(function (seam) {
-    var s = D.sessions[seam.session];
-    marks.push({ y: tops[seam.over][0], label: s.label, when: date(s.first), seam: true });
-  });
-  if (S.stoneLines) marks.push({ y: (tops[0][0] + bottoms[0][0]) / 2, label: "·", when: "no record" });
-  marks.sort(function (a, b) { return a.y - b.y; });
   var column = sv("g", { class: "mono", "font-size": 10.5, "text-anchor": "end" }, svg);
-  var slot = Y0 + 4;
-  marks.forEach(function (mark) {
-    var ly = Math.max(slot, mark.y);
-    slot = ly + 15;
-    sv("path", { d: "M" + X0 + " " + f1(mark.y) + "L" + (X0 - 9) + " " + f1(ly) + "H" + (X0 - 14), fill: "none", stroke: mark.seam ? SEAL : INK3, "stroke-width": 0.9 }, column);
-    var text = sv("text", { x: X0 - 18, y: f1(ly + 3.6), fill: INK2 }, column, mark.when + " ");
-    sv("tspan", { fill: mark.seam ? SEAL : INK, "font-weight": 700 }, text, mark.label);
+  S.labels.forEach(function (l) {
+    var s = l.session === null ? null : D.sessions[l.session];
+    var my = Y0 + H - l.mark * H, ly = Y0 + H - l.text * H;
+    sv("path", { d: "M" + X0 + " " + f1(my) + "L" + (X0 - 9) + " " + f1(ly) + "H" + (X0 - 14), fill: "none", stroke: l.seam ? SEAL : INK3, "stroke-width": 0.9 }, column);
+    var text = sv("text", { x: X0 - 18, y: f1(ly + 3.6), fill: INK2 }, column, (s ? date(s.first) : "no record") + " ");
+    sv("tspan", { fill: l.seam ? SEAL : INK, "font-weight": 700 }, text, s ? s.label : "·");
   });
 
   // The traces: where a prompt left the most lines, with a leader to its sentence in the margin.

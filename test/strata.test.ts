@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BINS, LAYER_MIN_SHARE, STONE_CUT_SHARE, buildSection, tone } from "../src/strata.ts";
+import { BINS, LABEL_GAP, LAYER_MIN_SHARE, STONE_CUT_SHARE, buildSection, tone } from "../src/strata.ts";
 import type { SectionFile } from "../src/strata.ts";
 
 /** A file of runs, each `[lines, who, prompt]`. */
@@ -144,4 +144,85 @@ test("stone that is no more than half of the lines is drawn whole, and a session
   assert.ok(Math.max(...one!) <= 3 * mean(one!) + 1e-9);
   assert.ok(Math.max(...one!) > 2.5 * mean(one!), "the place still shows");
   assert.ok(Math.abs(sum(one!) - sum(all!)) < 1e-9, "the two layers have the same area");
+});
+
+test("a trace stands where its prompt has lines, also at the ends and between other traces", () => {
+  const ends = buildSection(
+    [file("a.ts", [[3, 0, 0]]), file("b.ts", [[600, 0, 1]]), file("z.ts", [[3, 0, 2]])],
+    [{ first: 1 }],
+  );
+  const at = new Map(ends.traces.map((t) => [t.prompt, t.bin]));
+  assert.deepEqual([at.get(0), at.get(2)], [0, BINS - 1]);
+  // Prompts 1 and 2 have 12 lines side by side, in bins 31 and 32 of the section.
+  const close = buildSection(
+    [
+      file("a.ts", [
+        [300, 0, 0],
+        [6, 0, 1],
+        [6, 0, 2],
+        [300, 0, 3],
+      ]),
+    ],
+    [{ first: 1 }],
+  );
+  for (const t of close.traces.filter((t) => t.prompt === 1 || t.prompt === 2)) assert.ok(t.bin === 31 || t.bin === 32);
+  const places = close.traces.map((t) => t.bin);
+  assert.equal(new Set(places).size, places.length, "no mark hides another");
+  // Five prompts wrote in one of 64 places. One mark stands there for them.
+  const crowd = buildSection(
+    [
+      file("a.ts", [
+        [640, 0, 0],
+        [2, 0, 1],
+        [2, 0, 2],
+        [2, 0, 3],
+        [2, 0, 4],
+        [640, 0, 5],
+      ]),
+    ],
+    [{ first: 1 }],
+  );
+  const stood = crowd.traces.map((t) => t.bin);
+  assert.ok(stood.length < 6);
+  assert.equal(new Set(stood).size, stood.length, "no mark hides another");
+});
+
+test("the names at the wall stay inside it and apart, and the stone and the layers go before the seams", () => {
+  const many = Array.from({ length: 60 }, (_, i) =>
+    file(`f${String(i).padStart(2, "0")}.ts`, [
+      [20 + i, i, i],
+      [10, -2],
+    ]),
+  );
+  const few = [
+    file("a.ts", [[90000, 0, 0]]),
+    ...Array.from({ length: 200 }, (_, i) => file(`g${i}.ts`, [[2, i + 1, i + 1]])),
+    file("z.ts", [[50, -2]]),
+  ];
+  for (const [files, count] of [
+    [many, 60],
+    [few, 201],
+  ] as const) {
+    const section = buildSection(
+      files,
+      Array.from({ length: count }, (_, i) => ({ first: i })),
+    );
+    const { labels } = section;
+    assert.ok(labels.length > 1 && labels.length <= Math.floor(1 / LABEL_GAP));
+    for (const [i, l] of labels.entries()) {
+      assert.ok(l.text >= 0 && l.text <= 1, `${l.text}`);
+      if (i > 0) assert.ok(labels[i - 1]!.text - l.text >= LABEL_GAP - 1e-9);
+    }
+    assert.ok(labels.some((l) => l.session === null));
+    if (count === 201) assert.ok(labels.some((l) => l.session === 0 && !l.seam));
+  }
+  // With room for all, each name stands at its mark.
+  const two = buildSection([file("a.ts", [[50, 0, 0]]), file("b.ts", [[50, 1, 1]])], [{ first: 1 }, { first: 2 }]);
+  assert.deepEqual(
+    two.labels.map((l) => [l.session, l.text === l.mark]),
+    [
+      [1, true],
+      [0, true],
+    ],
+  );
 });
