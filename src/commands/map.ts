@@ -44,6 +44,7 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
 
   const authors = new Authors(ctx.store, ctx.liveIds);
   const prompts: string[] = [];
+  const asked: Array<string | null> = [];
   const promptIndex = new Map<string, number>();
   const promptOfEdit = new Map<number, number>();
   const promptFor = (edit: EditMeta): number => {
@@ -59,9 +60,9 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
       index = promptIndex.get(key) ?? -1;
       if (index < 0) {
         index = prompts.length;
-        // The page puts quotes around a prompt, so an answer and its question read `“yes” ← “Shall I …?”`.
         const said = answers(p);
-        prompts.push((said === null ? oneLine(p.text) : `${oneLine(p.text)}” ← “${oneLine(said)}`).slice(0, 400));
+        prompts.push(oneLine(p.text).slice(0, 400));
+        asked.push(said === null ? null : oneLine(said));
         promptIndex.set(key, index);
       }
     }
@@ -176,6 +177,7 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
         .filter((i) => i >= 0),
     })),
     prompts,
+    answers: asked,
     files,
     section: {
       bins: 0,

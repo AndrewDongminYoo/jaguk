@@ -41,6 +41,8 @@ export interface MapData {
   skipped: number;
   sessions: MapSession[];
   prompts: string[];
+  /** For each prompt, what the agent had asked, when the prompt is only a short answer to it. */
+  answers: Array<string | null>;
   files: MapFile[];
   /** The repository cut open: one layer for each session. */
   section: Section;
@@ -238,13 +240,17 @@ const SCRIPT = String.raw`
     ? (N === 1 ? "One session" : num(N) + " sessions") + " laid down " + num(bySession) + " of them (" + pct(bySession) + ")" +
       (S.layers.length > 1 ? ", one layer over another." : ".")
     : "No session on record wrote a line that is still here.");
+  // A prompt in quotes. One that is only an answer has its question after an arrow. Where there is room for one of the
+  // two, the question stands alone behind the arrow, because "yes" says nothing about the work.
+  function inFull(i) { return "“" + D.prompts[i] + "”" + (D.answers[i] === null ? "" : " ← “" + D.answers[i] + "”"); }
+  function inBrief(i) { return D.answers[i] === null ? "“" + D.prompts[i] + "”" : "← “" + D.answers[i] + "”"; }
   var finding = document.getElementById("finding");
   if (S.lead) {
     var top = D.sessions[S.lead.session];
     finding.appendChild(document.createTextNode(
       (S.layers.length > 1 ? "The thickest layer is " : "Its one layer is ") + pct(top.lines) + " of the repository. " +
       "Its deepest trace is one sentence, with " + num(S.lead.lines) + (S.lead.lines === 1 ? " line" : " lines") + " still standing."));
-    finding.appendChild(el("q", "", D.prompts[S.lead.prompt]));
+    finding.appendChild(el("q", "", D.answers[S.lead.prompt] === null ? D.prompts[S.lead.prompt] : inFull(S.lead.prompt)));
   } else {
     finding.hidden = true;
   }
@@ -379,7 +385,7 @@ const SCRIPT = String.raw`
   // The traces: where a prompt left the most lines, with a leader to its sentence in the margin.
   var traces = S.traces.map(function (t) {
     var k = t.layer + 1;
-    return { x: xs[t.bin], y: (tops[k][t.bin] + bottoms[k][t.bin]) / 2, lines: t.lines, session: D.sessions[t.session], text: D.prompts[t.prompt] };
+    return { x: xs[t.bin], y: (tops[k][t.bin] + bottoms[k][t.bin]) / 2, lines: t.lines, session: D.sessions[t.session], prompt: t.prompt };
   }).sort(function (a, b) { return a.y - b.y; });
   var LX = X0 + W + 40, at = Y0 + 30;
   traces.forEach(function (t, i) {
@@ -408,7 +414,8 @@ const SCRIPT = String.raw`
     head.textContent = (i + 1) + " · " + num(t.lines) + (t.lines === 1 ? " line" : " lines") + " · layer " + t.session.label;
     var said = document.createElementNS(XHTML, "span");
     said.className = "find-q";
-    said.textContent = "“" + t.text + "”";
+    said.textContent = inBrief(t.prompt);
+    find.title = inFull(t.prompt);
     find.appendChild(head);
     find.appendChild(said);
     box.appendChild(find);
@@ -434,7 +441,7 @@ const SCRIPT = String.raw`
     var when = el("span", "when", date(s.first) === date(s.last) ? date(s.first) : date(s.first) + " – " + date(s.last));
     if (s.live) { when.appendChild(document.createTextNode(" ")); when.appendChild(el("span", "live", "● live")); }
     b.appendChild(when);
-    b.appendChild(el("span", "ask", s.prompts.length && D.prompts[s.prompts[0]].trim() ? "“" + D.prompts[s.prompts[0]] + "”" : "no prompt on record"));
+    b.appendChild(el("span", "ask", s.prompts.length && D.prompts[s.prompts[0]].trim() ? inBrief(s.prompts[0]) : "no prompt on record"));
     b.appendChild(el("span", "count", num(s.lines)));
     b.appendChild(el("span", "name", s.agent + (s.model ? " " + s.model : "") + " · " + s.id.slice(0, 8) + (seamOf[i] ? " · a seam" : "")));
     b.addEventListener("click", function () { setFocus(i); });
@@ -523,7 +530,7 @@ const SCRIPT = String.raw`
     if (run[1] === HISTORY) return ["git history only", "committed, with no session on record"];
     var s = D.sessions[run[1]];
     var how = (run[4] >= 0 ? " · " + day(D.epoch + run[4] * 60000) : "") + (D.evidence[run[3]] ? " · " + D.evidence[run[3]] : "");
-    return [s.label + " · " + s.agent + (s.model ? " " + s.model : "") + " · " + s.id.slice(0, 8) + how, run[2] >= 0 ? "“" + D.prompts[run[2]] + "”" : ""];
+    return [s.label + " · " + s.agent + (s.model ? " " + s.model : "") + " · " + s.id.slice(0, 8) + how, run[2] >= 0 ? inFull(run[2]) : ""];
   }
   city.addEventListener("mousemove", function (e) {
     var t = e.target;
@@ -614,6 +621,7 @@ export function renderMapPage(data: MapData): string {
       <li>From left to right is the repository: every file, end to end, in the order of its path.</li>
       <li>One layer is one session, and a lower one worked earlier. It is thicker under the files where it wrote more. The pale stone at the bottom is every line with no session on record.</li>
       <li>A red mark is a trace: the place where one prompt left the most lines standing. A dashed red line is a session with too few lines for a layer.</li>
+      <li>An arrow stands before the words of the agent. The prompt was only a short answer to them, such as "yes".</li>
     </ul>
     <p class="finding" id="finding"></p>
   </div>

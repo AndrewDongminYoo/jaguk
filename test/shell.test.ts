@@ -161,6 +161,7 @@ test("the page keeps text from a prompt or a path out of its markup", () => {
       },
     ],
     prompts: ["</script><script>alert(3)</script><!-- & \u2028"],
+    answers: ["</script><script>alert(5)</script>"],
     files: [{ path: "src/<img src=x onerror=alert(4)>.ts", lines: 1, dirty: false, runs: [[1, 0, 0, 0, 0]] }],
     section: buildSection([{ path: "src/<img src=x onerror=alert(4)>.ts", runs: [[1, 0, 0, 0, 0]] }], [{ first: 0 }]),
   });

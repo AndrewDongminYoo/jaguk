@@ -110,8 +110,8 @@ This is a real repository, [sfoglina](https://github.com/AndrewDongminYoo/sfogli
 
 ![The section of sfoglina: nine layers of earth and one seam over pale stone, with six prompts in Korean in the margin](docs/map-sfoglina.jpg)
 
-Mark 2 is a prompt that only says "Yes, good. Please start.", and it left 2,156 lines.
-After the arrow stands what the agent had asked: whether to start the first stage of the design document.
+Mark 2 left 2,156 lines, and its prompt only says "Yes, good. Please start."
+So the margin shows what the agent had asked (`←`): whether to start the first stage of the design document.
 
 ## Try it
 

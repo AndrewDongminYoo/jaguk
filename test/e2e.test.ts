@@ -238,6 +238,10 @@ test("map gives every line of the repository a session, the unknown mark or git 
   // The prompt behind a run is text that a person typed.
   const first = byPath["src/chime.ts"].runs[0];
   assert.match(m.prompts[first[2]], /^Play a chime/);
+  // A prompt that is only a yes has its question beside it, and another prompt has none.
+  assert.equal(m.answers.length, m.prompts.length);
+  assert.equal(m.answers[first[2]], null);
+  assert.match(m.answers[m.prompts.indexOf("Yes, do that.")], /^Shall I let the caller/);
 
   // The section has a layer for each session with enough lines, the oldest at the bottom, and every line is in it.
   const inLayers = [...m.section.layers, ...m.section.seams];

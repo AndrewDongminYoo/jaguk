@@ -170,6 +170,7 @@ Codex keeps no such list, so a Codex session counts as running when its rollout 
 - One layer is one session. A session that worked earlier lies lower, and its layer is thicker under the files where it wrote more.
 - The pale stone at the bottom is every line with no session on record.
 - A red mark is a trace: the place where one prompt left the most lines standing. Its sentence is in the margin.
+- An arrow in the margin stands before the words of the agent. The prompt was only a short answer to them, such as "yes". Point at the sentence to read both.
 
 The area of a layer follows the lines of its session that are still in the files.
 A layer needs one hundredth of what is drawn, about six pixels of mean thickness. A session with fewer lines is a seam, a dashed red line where the session lies in the order.
