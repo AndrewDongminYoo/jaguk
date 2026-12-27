@@ -107,20 +107,14 @@ Below the picture, the page shows every file line by line, so it is a way back i
 
 ## Try it
 
-You need Node.js 24 or later, on macOS or Linux.
-There is nothing to build and nothing else to install.
-
 ```bash
-git clone https://github.com/AndrewDongminYoo/jaguk.git
-export PATH="$PWD/jaguk/bin:$PATH"
-
+brew install AndrewDongminYoo/tap/jaguk
 jaguk demo
 ```
 
 `jaguk demo` builds the invented project from this page and prints the commands to explore it.
 It does not read your transcripts.
 
-To keep `jaguk`, add that `bin` directory to the `PATH` in your shell's startup file.
 Then go to one of your own repositories:
 
 ```bash
@@ -133,6 +127,14 @@ jaguk map --open      # the picture above, for your repository
 
 [All commands and options](docs/commands.md)
 
+Without Homebrew, you need Node.js 24 or later on macOS or Linux.
+There is nothing to build and nothing else to install:
+
+```bash
+git clone https://github.com/AndrewDongminYoo/jaguk.git
+export PATH="$PWD/jaguk/bin:$PATH"
+```
+
 Run `jaguk index` at least once a month to keep the sessions of a quiet project.
 
 ## Your transcripts stay yours
@@ -140,7 +142,7 @@ Run `jaguk index` at least once a month to keep the sessions of a quiet project.
 - **`jaguk` sends nothing.** It opens no network connection, and the page that `map` writes loads nothing. When you let an agent run it, the agent reads the output, and that holds your prompts.
 - **Your repository and your transcripts are only read.** `jaguk` writes its index to `~/.cache/jaguk`, and its maps next to it.
 - **The index is private.** It holds prompts and code, and its file is readable by your user account only.
-- **To remove everything,** delete `~/.cache/jaguk` and the clone.
+- **To remove everything,** delete `~/.cache/jaguk`, and run `brew uninstall jaguk` or delete the clone.
 
 ## Can you trust the answer?
 
