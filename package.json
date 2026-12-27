@@ -1,6 +1,6 @@
 {
   "name": "jaguk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "git blame stops at the commit. jaguk goes on to the agent session and the prompt.",
   "type": "module",
   "license": "MIT",
