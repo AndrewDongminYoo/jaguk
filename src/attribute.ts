@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import { blame, findRepo, repoName } from "./git.ts";
 import type { CommitInfo, Repo } from "./git.ts";
 import { splitLines } from "./patch.ts";
@@ -7,6 +7,7 @@ import { norm, replay } from "./replay.ts";
 import type { Credit, Evidence, ReplayEvent } from "./replay.ts";
 import type { Hunk } from "./types.ts";
 import type { CmdRow, EditMeta, EditRow, Store } from "./store.ts";
+import { ScriptText } from "./script-path.ts";
 import { readCommand, resolveIn, writtenFiles } from "./shell.ts";
 import type { Segment } from "./shell.ts";
 import { segmentKinds } from "./suspects.ts";
@@ -339,40 +340,14 @@ function concerns(store: Store, repo: Repo | null, paths: readonly string[], tex
   return [...dirs].some((dir) => inCheckout(store, repo, dir));
 }
 
-/**
- * Whether a text that names a file called `name` can mean this file.
- * A relative name can. A full path can only when it is one of this file's own.
- */
-function canMean(text: string, name: string, isOurs: (path: string) => boolean, moves?: readonly Move[]): boolean {
-  let any = false;
-  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
-    let start = at;
-    while (start > 0 && /[\w@.+\-/~$]/.test(text[start - 1]!)) start--;
-    const next = text[at + name.length];
-    if (next !== undefined && /[\w-]/.test(next)) continue;
-    const word = text.slice(start, at + name.length);
-    any = true;
-    if (word.startsWith("/")) {
-      // `f"{root}/src/a.ts"`, `${root}/src/a.ts`, `root + "/src/a.ts"`: the path hangs on a value that the text does
-      // not show. It says as much as a relative name does, and whether this checkout is meant is asked elsewhere.
-      const before = text.slice(Math.max(0, start - 24), start);
-      if (/\}$/.test(before) || /\+\s*["'`]$/.test(before)) return true;
-      if (isOurs(resolve(word))) return true;
-      continue;
-    }
-    // `os.path.join("/tmp/x", "a.ts")`, `Path("/tmp/x") / "a.ts"`: the name is joined to a directory on its line.
-    const line = text.slice(text.lastIndexOf("\n", at) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
-    const joined = [...line.matchAll(JOINED)].map((m) => m[2]!);
-    if (joined.length > 0) {
-      if (joined.some((dir) => isOurs(resolve(dir, word)))) return true;
-      continue;
-    }
-    // A relative name is read from where the script last went, and from the command's directory before that.
-    const move = moves?.findLast((m) => m.at < at);
-    if (move === undefined || (move.to !== null && isOurs(resolve(move.to, word)))) return true;
-  }
-  // A script that gets the file's name as an argument does not hold it.
-  return !any && (moves === undefined || moves.length === 0);
+/** What is known of the file that is asked about. */
+interface Target {
+  /** Whether a full path is this file, here or in another checkout of its repository. */
+  is: (path: string) => boolean;
+  /** Whether the file's own path ends with a relative one. */
+  endsWith: (path: string) => boolean;
+  /** Whether the file lies somewhere in a directory. */
+  isUnder: (dir: string) => boolean;
 }
 
 /** A place in a script where it goes to another directory. `to` is null when the directory is not written out. */
@@ -381,9 +356,6 @@ interface Move {
   to: string | null;
 }
 
-/** A directory that is written out as the first part of a joined path. */
-const JOINED = /\b(?:join|Path)\(\s*(["'])(\/[^"'\n]*)\1/g;
-
 /** A script that makes a temporary directory may write its files there, under any name. */
 const MAKES_TEMP = /\b(mkdtemp|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTemporaryFile)\b/;
 
@@ -391,19 +363,22 @@ const MAKES_TEMP = /\b(mkdtemp|mktemp|tempfile|tmpdir|TemporaryDirectory|NamedTe
 const CHANGES_DIR = /\bchdir\(\s*(?:(["'])(\/[^"'\n]*)\1\s*\))?/g;
 
 /**
- * `canMean`, without the places where the name is joined to a temporary directory: on the same line, as in
+ * Whether a script that ran in `cwd` and names a file called `name` can mean this file.
+ * A full path can only when it is one of this file's own. `src/script-path.ts` reads the path that the script builds.
+ * A relative path is read from the directory that the script last went to, and from `cwd` before that. Where the script
+ * goes to a directory that is not written out, as in `os.chdir(target)`, only a full path says which file is meant.
+ * A script that never changes its directory may still be run for another one, so there the end of the path is enough.
+ * A place where the name is joined to a temporary directory does not count: on the same line, as in
  * `open(os.path.join(tempfile.mkdtemp(), "tsconfig.json"), "w")`, or through a name that was given one, as in
  * `d = tempfile.mkdtemp()` and then `open(os.path.join(d, "tsconfig.json"), "w")`.
- * In a script that changes its directory, a relative name is read from the directory that it last went to, and
- * where that one is not written out, as in `os.chdir(target)`, only a full path says which file is meant.
  */
-function scriptCanMean(text: string, name: string, isOurs: (path: string) => boolean): boolean {
-  const moves = [...text.matchAll(CHANGES_DIR)].map((m) => ({ at: m.index, to: m[2] ?? null }));
-  if (moves.length > 0) return canMean(text, name, isOurs, moves);
-  const lines = text.split("\n");
-  if (!lines.some((line) => line.includes(name))) return canMean(text, name, isOurs);
+function scriptCanMean(text: string, cwd: string, name: string, target: Target): boolean {
+  const script = new ScriptText(text);
+  const moves: Move[] = [...text.matchAll(CHANGES_DIR)]
+    .filter((m) => script.code[m.index] !== " ")
+    .map((m) => ({ at: m.index, to: m[2] ?? null }));
   const temps = new Set<string>();
-  for (const line of lines) {
+  for (const line of text.split("\n")) {
     if (!MAKES_TEMP.test(line)) continue;
     const given =
       /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*=(?!=)/.exec(line) ?? /\bas\s+([A-Za-z_]\w*)\s*:/.exec(line);
@@ -411,7 +386,29 @@ function scriptCanMean(text: string, name: string, isOurs: (path: string) => boo
   }
   const inTemp = (line: string): boolean =>
     MAKES_TEMP.test(line) || (temps.size > 0 && line.split(/\W+/).some((word) => temps.has(word)));
-  return lines.some((line) => line.includes(name) && !inTemp(line) && canMean(line, name, isOurs));
+
+  let any = false;
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    const end = at + name.length;
+    if (end < text.length && /[\w-]/.test(text[end]!)) continue;
+    let start = at;
+    while (start > 0 && /[\w@.+\-/~$]/.test(text[start - 1]!)) start--;
+    any = true;
+    const line = text.slice(text.lastIndexOf("\n", at) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
+    if (inTemp(line)) continue;
+    const move = moves.findLast((m) => m.at < at);
+    for (const { path, under } of script.pathsAt(start, end)) {
+      if (under !== null) {
+        if (target.isUnder(under) && target.endsWith(path)) return true;
+      } else if (isAbsolute(path)) {
+        if (target.is(resolve(path))) return true;
+      } else if (move) {
+        if (move.to !== null && target.is(resolve(move.to, path))) return true;
+      } else if (target.endsWith(path) || (cwd !== "" && target.is(resolve(cwd, path)))) return true;
+    }
+  }
+  // A script that gets the file's name as an argument does not hold it.
+  return !any && moves.length === 0;
 }
 
 /** Programs that print their own arguments or their own input. */
@@ -427,7 +424,7 @@ function writtenText(
   command: string,
   cwd: string,
   name: string,
-  isOurs: (path: string) => boolean,
+  target: Target,
   scripts: ReadonlyMap<string, string>,
   depth = 0,
 ): string[] {
@@ -435,7 +432,7 @@ function writtenText(
   const isThisFile = (segment: Segment, word: string): boolean => {
     if (basename(word) !== name) return false;
     const full = resolveIn(segment.dir, word);
-    return full !== null && isOurs(full);
+    return full !== null && target.is(full);
   };
   const segments = readCommand(command, cwd);
   for (const [at, segment] of segments.entries()) {
@@ -469,11 +466,12 @@ function writtenText(
       if (inline >= 0 && segment.argv[inline + 1] !== undefined) texts.push(segment.argv[inline + 1]!);
       const writers = new Set<string>();
       for (const text of texts) {
-        if (!scriptCanMean(text, name, isOurs)) continue;
-        // A shell script writes the way a command line does.
-        const wrote = /^(bash|sh|zsh)$/.test(program)
+        const shell = /^(bash|sh|zsh)$/.test(program);
+        if (!shell && !scriptCanMean(text, segment.dir ?? "", name, target)) continue;
+        // A shell script writes the way a command line does, and its paths are read the same way.
+        const wrote = shell
           ? depth < 2
-            ? writtenText(text, segment.dir ?? cwd, name, isOurs, scripts, depth + 1)
+            ? writtenText(text, segment.dir ?? cwd, name, target, scripts, depth + 1)
             : []
           : writes(text)
             ? [text]
@@ -496,7 +494,7 @@ function writtenText(
     if (named.length > 0 && /^(cp|mv|install|rsync)$/.test(basename(segment.argv[0] ?? ""))) {
       const to = segment.argv.at(-1) ?? "";
       const full = resolveIn(segment.dir, to);
-      if (isThisFile(segment, to) || (full !== null && isOurs(`${full}/${name}`))) {
+      if (isThisFile(segment, to) || (full !== null && target.is(`${full}/${name}`))) {
         out.push(...copied);
         continue;
       }
@@ -544,6 +542,14 @@ function creditScripted(
       !rel.startsWith("..") &&
       full.endsWith(`/${rel}`) &&
       sameRepository(store, repo, full.slice(0, -(rel.length + 1))));
+  const target: Target = {
+    is: isOurs,
+    endsWith: (tail) => {
+      const end = normalize(tail).replace(/^(?:\.\.\/)+/, "");
+      return paths.some((p) => p.endsWith(`/${end}`));
+    },
+    isUnder: (dir) => pathAliases(resolve(dir)).some((d) => paths.some((p) => p.startsWith(`${d}/`))),
+  };
 
   const standIn = (cmd: CmdRow, tool: string): EditMeta => ({
     id: -cmd.id,
@@ -582,7 +588,7 @@ function creditScripted(
           c.id !== not &&
           c.sessionId === sessionId &&
           c.ts > after - SLACK_MS &&
-          canWrite(c.command, c.cwd, name, isOurs, script),
+          canWrite(c.command, c.cwd, name, target, script),
       )
       .at(-1);
   };
@@ -616,7 +622,7 @@ function creditScripted(
       );
     }
     // The line may go on to run such a script, or a scratch file that an earlier Write made.
-    const wrote = writtenText(cmd.command, cmd.cwd, name, isOurs, new Map([...made, ...byName]));
+    const wrote = writtenText(cmd.command, cmd.cwd, name, target, new Map([...made, ...byName]));
     if (wrote.length > 0) {
       if (!concerns(store, repo, paths, text, cmd)) continue;
       for (const e of ran) used.add(e.id);
@@ -643,7 +649,7 @@ function creditScripted(
     if (!runner || !concerns(store, repo, paths, `${runner.command}\n${text}`, runner)) continue;
     // What the run wrote: the script's text, and that of a scratch file which the run gave to the script.
     const given = new Map([...texts(scratchOf(runner)), [basename(e.path), text]]);
-    const wrote = writtenText(runner.command, runner.cwd, name, isOurs, given);
+    const wrote = writtenText(runner.command, runner.cwd, name, target, given);
     sources.push({ meta: standIn(runner, "script"), text: wrote.length > 0 ? [...new Set(wrote)].join("\n") : text });
   }
   sources.sort((a, b) => b.meta.ts - a.meta.ts);
