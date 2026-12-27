@@ -26,7 +26,7 @@ For each file in `files`:
 
 Report what the output says:
 
-- A line under `sessions`: "session `<id>` wrote it", and add the prompt from `sessions[].prompts`.
+- A line under `sessions`: "session `<id>` wrote it", and add the prompt from `sessions[].prompts`. Where `answers` is set, the prompt was only a reply such as "yes": quote the question in `answers` too.
 - A line under `unknown` with suspects: "nothing on record wrote it; `<command>` was running then".
 - A line under `unknown` without suspects: "nothing on record wrote it: a person, an editor or a hook".
 

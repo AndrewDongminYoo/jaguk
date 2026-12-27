@@ -1,4 +1,4 @@
-import { modelName, quote } from "../authors.ts";
+import { answers, modelName, quotePrompt } from "../authors.ts";
 import type { Context } from "../context.ts";
 import { isScratch } from "../store.ts";
 import type { PromptRow } from "../store.ts";
@@ -104,6 +104,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
       turns: ordered.map((t) => ({
         at: new Date(t.first).toISOString(),
         prompt: t.prompt?.text ?? null,
+        answers: answers(t.prompt),
         subagent: t.subagent,
         files: [...t.files].map(([path, f]) => ({ path, ...f })),
         writerCommands: Object.fromEntries(t.writers),
@@ -131,7 +132,7 @@ export async function sessionCommand(ctx: Context, args: { id: string; json: boo
   for (const t of ordered) {
     const who = t.subagent ? dim(`subagent ${safe(t.subagent)}  `) : "";
     const text = t.prompt
-      ? quote(t.prompt.text, cols - 18 - (t.subagent ? t.subagent.length + 11 : 0))
+      ? quotePrompt(t.prompt, cols - 18 - (t.subagent ? t.subagent.length + 11 : 0))
       : dim("(before the first prompt on record)");
     out.push(`  ${dim(stamp(t.first))}  ${who}${t.files.size > 0 ? text : dim(text)}`);
     const files = [...t.files].sort((a, b) => b[1].added + b[1].removed - (a[1].added + a[1].removed));

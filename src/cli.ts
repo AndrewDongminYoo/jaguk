@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { openContext } from "./context.ts";
+import { NewerIndexError } from "./store.ts";
 import { bold, dim, setColour } from "./term.ts";
 
 const HELP = `
@@ -211,7 +212,9 @@ main().then(
     process.exitCode = code;
   },
   (e: unknown) => {
-    process.stderr.write(`jaguk: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
+    process.stderr.write(
+      `jaguk: ${e instanceof NewerIndexError ? e.message : e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`,
+    );
     process.exitCode = 1;
   },
 );

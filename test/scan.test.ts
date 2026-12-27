@@ -444,6 +444,7 @@ test("an index of version 8 reads a transcript that is still there again, and ke
   db.exec(
     "INSERT INTO mention(name, kind, ref_id, source_id) SELECT 'a.ts', 0, id, source_id FROM cmd WHERE kind = 'script';",
   );
+  db.exec("ALTER TABLE prompt DROP COLUMN said;");
   db.exec("DROP INDEX edit_source; DROP INDEX cmd_source; PRAGMA user_version = 8;");
   db.close();
   rmSync(gone);
@@ -483,4 +484,126 @@ test("an index of version 8 reads a transcript that is still there again, and ke
   } finally {
     store.close();
   }
+});
+
+/** A line in which the agent speaks, in the order of keys that Claude Code writes. */
+const says = (ts: string, text: string, model = "claude-test-1"): string =>
+  JSON.stringify({
+    message: { model, role: "assistant", content: [{ type: "text", text }] },
+    type: "assistant",
+    sessionId: SESSION,
+    timestamp: ts,
+  });
+
+test("a short prompt keeps the question that it answers, also when the question came in an earlier run", () => {
+  const file = join(dir, "answers.jsonl");
+  writeFileSync(
+    file,
+    `${[
+      prompt("2026-01-01T00:00:00Z", "start"),
+      says("2026-01-01T00:00:01Z", "Working on it."),
+      says("2026-01-01T00:00:02Z", "The tests pass.\n\nShall I add a chime for the tea?"),
+      bash("2026-01-01T00:00:03Z", "ls"),
+      prompt("2026-01-01T00:00:04Z", "yes"),
+      // The agent has said nothing since the last prompt.
+      prompt("2026-01-01T00:00:05Z", "go on"),
+      says("2026-01-01T00:00:06Z", "Shall I stop the clock at zero?"),
+      says("2026-01-01T00:00:07Z", "API error", "<synthetic>"),
+      // The reader's buffer is used again after this line.
+      bash("2026-01-01T00:00:07Z", "x".repeat(9 << 20)),
+      prompt("2026-01-01T00:00:08Z", "ok"),
+      says("2026-01-01T00:00:08Z", "Shall I go on with the next part?"),
+      prompt("2026-01-01T00:00:08Z", "x".repeat(201)),
+      says("2026-01-01T00:00:09Z", "Shall I commit?"),
+    ].join("\n")}\n`,
+  );
+  const first = scanClaude(file, 0, null, null);
+  assert.deepEqual(
+    first.prompts.map((p) => p.said),
+    [null, "Shall I add a chime for the tea?", null, "Shall I stop the clock at zero?", null],
+  );
+  appendFileSync(file, `${prompt("2026-01-01T00:00:10Z", "ok")}\n${prompt("2026-01-01T00:00:11Z", "go on")}\n`);
+  const state = JSON.parse(JSON.stringify(first.state)) as typeof first.state;
+  assert.deepEqual(
+    scanClaude(file, first.offset, state, null).prompts.map((p) => p.said),
+    ["Shall I commit?", null],
+  );
+  // A brief to a subagent answers nobody.
+  assert.ok(scanClaude(file, 0, null, "helper").prompts.every((p) => p.said === null));
+});
+
+test("a Codex rollout keeps the question before a short prompt", () => {
+  const file = join(dir, "rollout-2026-01-01T00-00-00-5e551000-0000-4000-8000-000000000003.jsonl");
+  const item = (ts: string, type: string, text: string, kind: string): string =>
+    JSON.stringify({
+      timestamp: ts,
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type, content: [{ type: kind, text }] } },
+    });
+  writeFileSync(
+    file,
+    `${[
+      item("2026-01-01T00:00:01Z", "AgentMessage", "Done. Shall I push?", "Text"),
+      item("2026-01-01T00:00:02Z", "UserMessage", "yes", "text"),
+      item("2026-01-01T00:00:03Z", "AgentMessage", "Shall I tag the release?", "Text"),
+      item("2026-01-01T00:00:04Z", "AgentMessage", "```\nv1\n```", "Text"),
+      item("2026-01-01T00:00:05Z", "UserMessage", "ok", "text"),
+    ].join("\n")}\n`,
+  );
+  assert.deepEqual(
+    scanCodex(file, 0, null).prompts.map((p) => [p.text, p.said]),
+    [
+      ["yes", "Done. Shall I push?"],
+      ["ok", null],
+    ],
+  );
+});
+
+test("an index of version 9 learns the questions, and keeps a session whose transcript is gone", () => {
+  const home = join(dir, "home-9");
+  const project = join(home, "claude", "projects", "-work-app");
+  mkdirSync(project, { recursive: true });
+  const gone = join(project, "5e551000-0000-4000-8000-000000000002.jsonl");
+  writeFileSync(
+    join(project, `${SESSION}.jsonl`),
+    `${says("2026-01-01T00:00:00Z", "Shall I start?")}\n${prompt("2026-01-01T00:00:01Z", "yes")}\n`,
+  );
+  writeFileSync(gone, `${prompt("2026-01-02T00:00:00Z", "other")}\n`);
+  const roots = { claude: join(home, "claude"), codex: join(home, "codex"), cache: join(home, "cache") };
+  const file = join(roots.cache, "index.sqlite");
+  const first = new Store(file);
+  updateIndex(first, roots);
+  first.close();
+  const db = new DatabaseSync(file);
+  db.exec("ALTER TABLE prompt DROP COLUMN said; PRAGMA user_version = 9;");
+  db.close();
+  rmSync(gone);
+
+  const store = new Store(file);
+  try {
+    assert.equal(store.counts().prompts, 2);
+    updateIndex(store, roots);
+    const rows = store.db.prepare("SELECT text, said FROM prompt ORDER BY ts").all();
+    assert.deepEqual(
+      rows.map((r) => [r.text, r.said]),
+      [
+        ["yes", "Shall I start?"],
+        ["other", null],
+      ],
+    );
+    assert.equal(updateIndex(store, roots).scanned, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("an index of a later version is left as it is", () => {
+  const file = join(dir, "later", "index.sqlite");
+  const first = new Store(file);
+  first.db.exec("INSERT INTO prompt VALUES(1, 1, 's', 1, 'kept', NULL, NULL); PRAGMA user_version = 99;");
+  first.close();
+  assert.throws(() => new Store(file), /newer version of jaguk/);
+  const db = new DatabaseSync(file);
+  assert.equal(db.prepare("SELECT text FROM prompt").get()!.text, "kept");
+  db.close();
 });

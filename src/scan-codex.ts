@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SHORT_PROMPT, lastQuestion } from "./answers.ts";
 import { countChanges, parseUnifiedDiff } from "./patch.ts";
 import { readLines } from "./reader.ts";
 import { cleanPrompt, clipCommand } from "./scan-claude.ts";
@@ -10,6 +11,7 @@ const N_META = Buffer.from('"type":"session_meta"');
 const N_TURN = Buffer.from('"type":"turn_context"');
 const N_CHANGE = Buffer.from('"FileChange"');
 const N_USER = Buffer.from('"UserMessage"');
+const N_AGENT = Buffer.from('"AgentMessage"');
 const N_EXEC = Buffer.from('"CommandExecution"');
 
 function localPath(value: unknown): string {
@@ -62,7 +64,12 @@ export function scanCodex(path: string, offset: number, prev: ScanState | null):
     const isMeta = head.indexOf(N_META) !== -1;
     const isTurn = !isMeta && head.indexOf(N_TURN) !== -1;
     const wanted =
-      isMeta || isTurn || line.indexOf(N_CHANGE) !== -1 || line.indexOf(N_USER) !== -1 || line.indexOf(N_EXEC) !== -1;
+      isMeta ||
+      isTurn ||
+      line.indexOf(N_CHANGE) !== -1 ||
+      line.indexOf(N_USER) !== -1 ||
+      line.indexOf(N_AGENT) !== -1 ||
+      line.indexOf(N_EXEC) !== -1;
     if (!wanted) return;
     let o: Record<string, unknown>;
     try {
@@ -87,15 +94,26 @@ export function scanCodex(path: string, offset: number, prev: ScanState | null):
     const item = payload.item as Record<string, unknown> | undefined;
     if (!item) return;
 
-    if (item.type === "UserMessage" && Array.isArray(item.content)) {
-      const raw = (item.content as Array<{ type?: unknown; text?: unknown }>)
-        .filter((c) => c?.type === "text" && typeof c.text === "string")
+    const words = (): string =>
+      (Array.isArray(item.content) ? (item.content as Array<{ type?: unknown; text?: unknown }>) : [])
+        .filter((c) => /^text$/i.test(String(c?.type)) && typeof c.text === "string")
         .map((c) => c.text as string)
         .join("\n");
+
+    if (item.type === "AgentMessage") {
+      // A message without a sentence asks nothing, and what was asked before it is no longer the last word.
+      state.said = lastQuestion(words()) ?? undefined;
+      return;
+    }
+
+    if (item.type === "UserMessage" && Array.isArray(item.content)) {
+      const raw = words();
       const text = cleanPrompt(raw);
       if (text === null) return;
       state.promptSeq += 1;
-      prompts.push({ seq: state.promptSeq, sessionId: id, ts, text, sub: null });
+      const said = text.length <= SHORT_PROMPT ? (state.said ?? null) : null;
+      state.said = undefined;
+      prompts.push({ seq: state.promptSeq, sessionId: id, ts, text, said, sub: null });
       return;
     }
 

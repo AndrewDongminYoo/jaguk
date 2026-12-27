@@ -203,6 +203,16 @@ class ClaudeLog {
     );
   }
 
+  say(ts: number, text: string): void {
+    this.lines.push(
+      JSON.stringify({
+        message: { model: this.model, role: "assistant", content: [{ type: "text", text }] },
+        type: "assistant",
+        ...this.base(ts),
+      }),
+    );
+  }
+
   bash(ts: number, command: string): void {
     this.lines.push(
       JSON.stringify({
@@ -463,7 +473,12 @@ export function buildDemo(root: string, now = Date.now()): Demo {
   git(repo, at(95), ["commit", "-q", "-m", "feat: chime when the tea is ready"]);
 
   // Session one again. It edits through a shell script, runs a formatter, and changes one constant with sed.
-  pause.prompt(at(120), "Let the caller pass seconds too, and mark the button as pressed while paused.");
+  // The person only says yes. What the work is about stands in the question before it.
+  pause.say(
+    at(119),
+    "The pause button works.\n\nShall I let the caller pass seconds too, and mark the button as pressed while paused?",
+  );
+  pause.prompt(at(120), "Yes, do that.");
   pause.bash(
     at(121),
     [

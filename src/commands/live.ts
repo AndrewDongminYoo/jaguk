@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, relative } from "node:path";
-import { modelName, quote } from "../authors.ts";
+import { answers, modelName, quote, quotePrompt } from "../authors.ts";
 import type { Context } from "../context.ts";
 import { findRepo, repoName, status } from "../git.ts";
 import type { Repo } from "../git.ts";
@@ -9,7 +9,7 @@ import { updateIndex } from "../indexer.ts";
 import { liveSessions } from "../live.ts";
 import type { LiveSession } from "../live.ts";
 import { isScratch } from "../store.ts";
-import type { EditMeta } from "../store.ts";
+import type { EditMeta, PromptRow } from "../store.ts";
 import {
   LABELS,
   PALETTE,
@@ -38,6 +38,8 @@ interface Row {
   repo: Repo | null;
   model: string;
   prompt: string | null;
+  /** The last prompt on record, which `prompt` is the text of. */
+  asked: PromptRow | null;
   /** Recorded edits inside the window, oldest first. */
   edits: EditMeta[];
   active: number;
@@ -81,6 +83,7 @@ function snapshot(ctx: Context, hours: number): Snapshot {
       colour: 0,
       repo: safeRepo(session.cwd),
       model: modelName(record?.model),
+      asked: ctx.store.lastPrompt(session.sessionId) ?? null,
       prompt: ctx.store.lastPrompt(session.sessionId)?.text ?? record?.title ?? session.name,
       edits,
       active: Math.max(session.updatedAt, record?.lastTs ?? 0, edits.at(-1)?.ts ?? 0),
@@ -183,7 +186,8 @@ function render(snap: Snapshot, hours: number): string {
         `${dim(`${what} · ${safe(r.session.sessionId.slice(0, 8))} · ${safe(r.session.status)} · ${ago(r.active, snap.now)}`)}`,
     );
     if (r.session.name && r.session.name !== r.prompt) out.push(`       ${truncate(r.session.name, cols - 10)}`);
-    if (r.prompt) out.push(`       ${fg(r.colour, quote(r.prompt, cols - 10))}`);
+    if (r.prompt)
+      out.push(`       ${fg(r.colour, r.asked ? quotePrompt(r.asked, cols - 10) : quote(r.prompt, cols - 10))}`);
     if (r.edits.length > 0) {
       const files = new Map<string, number>();
       let added = 0;
@@ -262,6 +266,7 @@ export async function liveCommand(
         status: r.session.status,
         name: r.session.name,
         lastPrompt: r.prompt,
+        answers: answers(r.asked),
         lastActive: new Date(r.active).toISOString(),
         recentFiles: [...new Set(r.edits.map((e) => e.path))],
       })),

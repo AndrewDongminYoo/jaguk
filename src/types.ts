@@ -42,6 +42,8 @@ export interface PromptRec {
   sessionId: string;
   ts: number;
   text: string;
+  /** What the agent had asked before a short prompt, or its first sentence. Null for a long one, or when it had said nothing. */
+  said: string | null;
   /** Subagent type when the text is a brief that the session gave to a subagent, else null. */
   sub: string | null;
 }
@@ -80,6 +82,8 @@ export interface ScanState {
   cwd: string | null;
   /** Calls whose result had not been written when the scan stopped. */
   pending?: Array<[string, PendingCall]>;
+  /** What the agent had asked last, when no prompt has followed yet. */
+  said?: string;
 }
 
 export interface ScanResult {

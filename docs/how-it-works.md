@@ -53,6 +53,19 @@ Where git dates the end of an edit's block before the edit, and leaves as many l
 
 The JSON output carries the evidence for every line, so a caller can decide how much to trust.
 
+## When the prompt is only "yes"
+
+Much work is proposed by the agent, and the person only agrees. Such a prompt says nothing about the lines that it led to.
+For a prompt of up to 200 characters, `jaguk` keeps the last question in the agent's message before it, or the first sentence of that message when it asked nothing.
+The question is shown with a prompt that is an answer:
+
+- a prompt of up to 12 characters;
+- one of up to 25 characters, when the agent had asked a question;
+- one of up to 80 characters that begins like an answer, such as "OK, but …". `src/answers.ts` lists the beginnings for English, Korean and a few other languages.
+
+The JSON output has the question in `answers`, next to the prompt.
+An answer that was given by choosing an option in a menu is not a prompt in the transcript, so the lines after it stay with the prompt before the menu.
+
 ## How the authors were checked
 
 In December 2026, version 0.1 was checked on ten repositories of its author.
@@ -86,7 +99,7 @@ What this check does not show:
 | The repository          | `git status`, `git blame`, `git show`, `git log`         |
 
 It writes one file: the index, in `$JAGUK_CACHE_DIR` or `~/.cache/jaguk`.
-The index holds prompts, commands and the text of edits, so it is as private as the transcripts.
+The index holds prompts, the questions that short prompts answer, commands and the text of edits, so it is as private as the transcripts.
 The file and its directory are readable by their owner only.
 Nothing is sent anywhere: the program opens no network connection.
 Git is only read.

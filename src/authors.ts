@@ -1,3 +1,4 @@
+import { isAnswer } from "./answers.ts";
 import type { Evidence } from "./replay.ts";
 import type { EditMeta, PromptRow, SessionRow, Store } from "./store.ts";
 import {
@@ -14,6 +15,7 @@ import {
   safe,
   stamp,
   truncate,
+  width,
 } from "./term.ts";
 
 /** One session, and how much of the text in question it wrote. */
@@ -126,6 +128,18 @@ export function quote(text: string, max: number): string {
   return `${QUOTE_OPEN}${truncate(oneLine(text), Math.max(8, max - 2))}${QUOTE_CLOSE}`;
 }
 
+/** What the agent had asked, when a prompt is only an answer to it. */
+export const answers = (prompt: PromptRow | null | undefined): string | null =>
+  prompt?.said && isAnswer(prompt.text, prompt.said) ? prompt.said : null;
+
+/** A prompt in quotes. An answer such as "yes" is followed by what it answers: `“yes” ← “Shall I …?”`. */
+export function quotePrompt(prompt: PromptRow, max: number): string {
+  const said = answers(prompt);
+  const text = quote(prompt.text, max);
+  const room = max - width(text) - 3;
+  return said !== null && room >= 16 ? `${text} ← ${quote(said, room)}` : text;
+}
+
 /**
  * The legend block for one author: label, share bar, session, and the prompts that led to the lines.
  * `total` is the number of lines the shares are measured against.
@@ -152,7 +166,7 @@ export function renderAuthor(a: Author, total: number, cols: number, options: { 
   const limit = options.prompts ?? 3;
   for (const { prompt, lines } of prompts.slice(0, limit)) {
     const count = a.prompts.size > 1 || lines !== a.lines ? `${dim(padStart(String(lines), 5))} ` : "      ";
-    out.push(`${count}${dim("↳")} ${fg(a.colour, quote(prompt.text, cols - 12))}`);
+    out.push(`${count}${dim("↳")} ${fg(a.colour, quotePrompt(prompt, cols - 12))}`);
   }
   if (prompts.length > limit) out.push(`        ${dim(`and ${plural(prompts.length - limit, "more prompt")}`)}`);
   if (prompts.length === 0 && a.session?.title) out.push(`      ${dim("↳")} ${dim(quote(a.session.title, cols - 12))}`);
@@ -181,7 +195,8 @@ export interface AuthorJson {
   evidence: Record<Evidence, number>;
   first: string;
   last: string;
-  prompts: Array<{ at: string; lines: number; text: string }>;
+  /** `answers` is what the agent had asked, when the prompt is only a short answer to it. */
+  prompts: Array<{ at: string; lines: number; text: string; answers: string | null }>;
 }
 
 export function authorJson(a: Author): AuthorJson {
@@ -199,6 +214,11 @@ export function authorJson(a: Author): AuthorJson {
     last: new Date(a.lastTs).toISOString(),
     prompts: [...a.prompts.values()]
       .sort((x, y) => y.lines - x.lines)
-      .map(({ prompt, lines }) => ({ at: new Date(prompt.ts).toISOString(), lines, text: prompt.text })),
+      .map(({ prompt, lines }) => ({
+        at: new Date(prompt.ts).toISOString(),
+        lines,
+        text: prompt.text,
+        answers: answers(prompt),
+      })),
   };
 }

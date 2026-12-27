@@ -1,7 +1,16 @@
 import { resolve } from "node:path";
 import { blameFile } from "../attribute.ts";
 import type { FileBlame } from "../attribute.ts";
-import { Authors, HISTORY_COLOUR, UNKNOWN_COLOUR, authorJson, quote, renderAuthor, renderOther } from "../authors.ts";
+import {
+  Authors,
+  HISTORY_COLOUR,
+  UNKNOWN_COLOUR,
+  answers,
+  authorJson,
+  quotePrompt,
+  renderAuthor,
+  renderOther,
+} from "../authors.ts";
 import type { Context } from "../context.ts";
 import { repoName } from "../git.ts";
 import type { Evidence } from "../replay.ts";
@@ -179,6 +188,7 @@ export async function whoCommand(ctx: Context, args: { file: string; json: boole
         alive: alive.get(e.id) ?? 0,
         path: e.path,
         prompt: ctx.store.prompt(e.sourceId, e.promptSeq)?.text ?? null,
+        answers: answers(ctx.store.prompt(e.sourceId, e.promptSeq)),
       })),
     });
     return 0;
@@ -216,7 +226,7 @@ export async function whoCommand(ctx: Context, args: { file: string; json: boole
         : `${fg(78, padStart(`+${e.added}`, 5))} ${fg(203, padStart(`−${e.removed}`, 5))}  `) +
       (fb.exists ? padEnd(left > 0 ? fg(a.colour, `${left} alive`) : dim("0 alive"), 11) : "");
     const room = cols - 58;
-    out.push(head + (prompt && room > 12 ? ` ${dim(quote(prompt.text, room))}` : ""));
+    out.push(head + (prompt && room > 12 ? ` ${dim(quotePrompt(prompt, room))}` : ""));
   }
   out.push("");
   for (const a of list) out.push(...renderAuthor(a, fb.lines.length, cols, { prompts: 2 }));

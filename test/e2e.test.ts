@@ -69,11 +69,12 @@ test("status says which session wrote each uncommitted line, and which lines nob
   // The four lines of the test came from a subagent. They link to what the person asked, not to the brief.
   assert.equal(pause.lines, 8);
   assert.deepEqual(
-    pause.prompts.map((p: { text: string; lines: number }) => [p.text.slice(0, 14), p.lines]),
-    [["Let the caller", 8]],
+    pause.prompts.map((p: { text: string; lines: number }) => [p.text, p.lines]),
+    [["Yes, do that.", 8]],
   );
   assert.equal(pause.live, true);
-  assert.match(pause.prompts[0].text, /^Let the caller pass seconds too/);
+  // The prompt is only a yes, so the question that it answers comes with it.
+  assert.match(pause.prompts[0].answers, /^Shall I let the caller pass seconds too/);
 });
 
 test("blame gives each line its session, its evidence and its commit", () => {
@@ -160,7 +161,7 @@ test("session lists what one session was asked and what it changed", () => {
     s.turns.map((t: { prompt: string; files: unknown[] }) => [t.prompt.slice(0, 12), t.files.length]),
     [
       ["Add a pause ", 2],
-      ["Let the call", 1],
+      ["Yes, do that", 1],
       ["Add a test t", 1],
     ],
   );

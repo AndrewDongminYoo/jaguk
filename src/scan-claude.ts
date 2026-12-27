@@ -1,3 +1,4 @@
+import { SHORT_PROMPT, lastQuestion } from "./answers.ts";
 import { makeHunks, splitLines } from "./patch.ts";
 import { readLines } from "./reader.ts";
 import { mutatorKind } from "./suspects.ts";
@@ -18,6 +19,8 @@ const REPLACE_ALL_PLACES = 20;
 /** More calls than this without a result means that results are not coming. */
 const MAX_PENDING = 200;
 const N_MODEL = Buffer.from('"message":{"model":"');
+const N_HARNESS = Buffer.from("<synthetic>");
+const N_TEXT = Buffer.from('"type":"text"');
 const N_TIME = Buffer.from('"timestamp":"');
 
 const MAX_PROMPT = 2000;
@@ -94,6 +97,25 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
   // A subagent's transcript, and a session run without a terminal, record a Write or Edit as a call and a plain
   // "updated successfully". The edit is then rebuilt from what the call asked for.
   const pending = new Map<string, PendingCall>(state.pending ?? []);
+
+  // The last line in which the agent spoke. It is read only when a short prompt follows it.
+  let spoken: Buffer | null = null;
+  const takeSaid = (): string | null => {
+    let said = state.said ?? null;
+    if (spoken !== null) {
+      try {
+        const message = (JSON.parse(spoken.toString("utf8")) as { message?: { model?: unknown; content?: unknown } })
+          .message;
+        const text = messageText(message?.content);
+        said = text === null ? said : lastQuestion(text);
+      } catch {
+        // A line that cannot be read says nothing.
+      }
+    }
+    spoken = null;
+    state.said = undefined;
+    return said;
+  };
 
   const fromCall = (
     call: PendingCall,
@@ -202,6 +224,13 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
   };
 
   const onLine = (line: Buffer): void => {
+    if (sub === null && line.indexOf(N_TEXT) !== -1) {
+      const at = line.subarray(0, 1200).indexOf(N_MODEL);
+      // The harness speaks as a model of its own, for example when a request failed. The question before it still stands.
+      const agent = at !== -1 && line.indexOf(N_HARNESS, at) !== at + N_MODEL.length;
+      // The buffer is used again for the next lines, so the line is copied.
+      if (agent) spoken = Buffer.from(line);
+    }
     const wanted =
       line.indexOf(N_PATCH) !== -1 ||
       line.indexOf(N_BASH) !== -1 ||
@@ -304,7 +333,15 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
       const text = raw === null ? null : cleanPrompt(raw);
       if (text === null) return;
       state.promptSeq += 1;
-      prompts.push({ seq: state.promptSeq, sessionId: s.id, ts, text, sub });
+      const said = takeSaid();
+      prompts.push({
+        seq: state.promptSeq,
+        sessionId: s.id,
+        ts,
+        text,
+        said: text.length <= SHORT_PROMPT ? said : null,
+        sub,
+      });
       return;
     }
 
@@ -352,6 +389,7 @@ export function scanClaude(path: string, offset: number, prev: ScanState | null,
   };
 
   const end = readLines(path, offset, onLine);
+  state.said = takeSaid() ?? undefined;
   // A call may still be waiting for its result when the scan stops. A very large one is not worth carrying over.
   const waiting = [...pending];
   state.pending = waiting.length > 0 && JSON.stringify(waiting).length < 200_000 ? waiting : undefined;

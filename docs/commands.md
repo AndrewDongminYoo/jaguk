@@ -38,7 +38,7 @@ The examples show the invented project that `jaguk demo` builds.
   A █████████                  14 lines  39%  claude opus-5-6 · a11ce000 · Dec 25 21:00 → 22:59
       3 written through a script or shell command
    11 ↳ “Add a pause button. Pausing must not lose the remaining time.”
-    3 ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
+    3 ↳ “Yes, do that.” ← “Shall I let the caller pass seconds too, and mark the button as pressed while…”
   B ██                          3 lines   8%  claude fable-5-2 · c4a12000 · Dec 25 22:13
       3 written in another checkout
       ↳ “Play a chime when the tea is ready. Work in a worktree so the pause work is not disturbed.”
@@ -67,6 +67,7 @@ The examples show the invented project that `jaguk demo` builds.
 
 A letter is a session, `·` is git history with no session on record, and `?` is a line that nothing on record wrote.
 The mark after the letter says how the line was linked, as [How jaguk works](how-it-works.md) explains.
+A prompt that only answers the agent, such as "yes", is followed by the question that it answers (`←`).
 `│` stands before a committed line, and `┃` before one that is not committed.
 
 ## status
@@ -79,7 +80,7 @@ The mark after the letter says how the line was linked, as [How jaguk works](how
       ↳ “Show the remaining time as mm:ss, and say "ready" at zero.”
   B ████████                    8 lines  33%  claude opus-5-6 · a11ce000 · Dec 25 22:59 → 23:03  ● live
       4 by subagent test-writer, 3 written through a script or shell command
-      ↳ “Let the caller pass seconds too, and mark the button as pressed while paused.”
+      ↳ “Yes, do that.” ← “Shall I let the caller pass seconds too, and mark the button as pressed while…”
   ? ███                         3 lines  13%  an unknown hand: nothing on record wrote these lines
 
    M README.md              +2         ████████████  ? 2
@@ -129,7 +130,7 @@ Lock files and generated files are counted, and their lines are not examined.
 
   Dec 25 21:00  A  Edit          +11    −1  11 alive    “Add a pause button. Pausing must not lose the rem…”
   Dec 25 22:13  B↗ Edit           +3    −0  3 alive     “Play a chime when the tea is ready. Work in a wor…”
-  Dec 25 22:59  A$ Bash                     3 alive     “Let the caller pass seconds too, and mark the but…”
+  Dec 25 22:59  A$ Bash                     3 alive     “Yes, do that.” ← “Shall I let the caller pass sec…”
 ```
 
 "Alive" is the number of lines that an edit wrote and that are still in the file.
@@ -144,7 +145,7 @@ Lock files and generated files are counted, and their lines are not examined.
        2 files +10 −1 in 6h: src/format.test.ts, src/format.ts
   ● B  tea-timer (main)                             claude opus-5-6 · a11ce000 · busy · 1s ago
        Pause button
-       “Let the caller pass seconds too, and mark the button as pressed while paused.”
+       “Yes, do that.” ← “Shall I let the caller pass seconds too, and mark the button as pressed while p…”
        3 files +31 −1 in 6h: src/format.test.ts, src/pause.ts, src/timer.ts
 
   ⚠ A and B share one working tree: tea-timer (main)
@@ -191,7 +192,7 @@ It holds prompts, so it is written next to the index with the same permissions.
   Dec 25 20:58  “Add a pause button. Pausing must not lose the remaining time.”
                 new src/pause.ts                                           +15    −0
                 mod src/timer.ts                                           +11    −1
-  Dec 25 22:58  “Let the caller pass seconds too, and mark the button as pressed while paused.”
+  Dec 25 22:58  “Yes, do that.” ← “Shall I let the caller pass seconds too, and mark the button as pressed…”
                 mod src/pause.ts                                            +1    −0
                 3 shell commands that can write files: 1 script, 1 formatter, 1 in-place edit
   Dec 25 23:02  subagent test-writer  “Add a test to src/format.test.ts for zero seconds. Change nothing e…”

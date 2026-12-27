@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { blameFile } from "../attribute.ts";
-import { Authors, modelName } from "../authors.ts";
+import { Authors, answers, modelName } from "../authors.ts";
 import type { Context } from "../context.ts";
 import { findRepo, git, repoName, status } from "../git.ts";
 import { HISTORY, UNKNOWN, renderMapPage } from "../map-page.ts";
@@ -59,7 +59,9 @@ export async function mapCommand(ctx: Context, args: MapArgs): Promise<number> {
       index = promptIndex.get(key) ?? -1;
       if (index < 0) {
         index = prompts.length;
-        prompts.push(oneLine(p.text).slice(0, 400));
+        // The page puts quotes around a prompt, so an answer and its question read `“yes” ← “Shall I …?”`.
+        const said = answers(p);
+        prompts.push((said === null ? oneLine(p.text) : `${oneLine(p.text)}” ← “${oneLine(said)}`).slice(0, 400));
         promptIndex.set(key, index);
       }
     }

@@ -25,6 +25,7 @@ Use it to look at the output without reading a real transcript.
 | `src/indexer.ts`     | The incremental update, and the lock that keeps two processes from storing a range twice.           |
 | `src/replay.ts`      | The backward replay that gives a line its edit. No I/O.                                             |
 | `src/attribute.ts`   | `blameFile`: own edits, sibling checkouts, replay, git, then scripted evidence.                     |
+| `src/answers.ts`     | Finds what the agent had asked before a prompt that is only a short answer. No I/O.                 |
 | `src/shell.ts`       | Reads a command line without running it: here-documents, redirects, `cd`, pipes.                    |
 | `src/script-path.ts` | Decides whether a script that names a file can mean this one. What it cannot read stays unknown.    |
 | `src/suspects.ts`    | Which shell commands can write files, and which ran near a file's last write.                       |

@@ -6,7 +6,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mutatorKind } from "./suspects.ts";
 import type { Agent, EditKind, Hunk, ScanResult, ScanState } from "./types.ts";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 const SCHEMA = `
 CREATE TABLE source(
@@ -19,7 +19,7 @@ CREATE TABLE session(
 );
 CREATE TABLE prompt(
   source_id INTEGER NOT NULL, seq INTEGER NOT NULL, session_id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT NOT NULL,
-  sub TEXT,
+  sub TEXT, said TEXT,
   PRIMARY KEY(source_id, seq)
 ) WITHOUT ROWID;
 CREATE INDEX prompt_session ON prompt(session_id, ts);
@@ -133,11 +133,13 @@ export interface PromptRow {
   sessionId: string;
   ts: number;
   text: string;
+  /** What the agent had asked before a short prompt, else null. */
+  said: string | null;
   /** Subagent type when the text is a brief given to a subagent, else null. */
   sub: string | null;
 }
 
-const PROMPT_COLUMNS = "source_id AS sourceId, seq, session_id AS sessionId, ts, text, sub";
+const PROMPT_COLUMNS = "source_id AS sourceId, seq, session_id AS sessionId, ts, text, said, sub";
 
 const EDIT_COLUMNS =
   "id, source_id AS sourceId, session_id AS sessionId, sub, ts, path, kind, tool, prompt_seq AS promptSeq, model, added, removed";
@@ -164,6 +166,13 @@ function setMode(path: string, mode: number): void {
   }
 }
 
+/** The index was made by a later version of `jaguk`. */
+export class NewerIndexError extends Error {
+  constructor(file: string) {
+    super(`${file} was made by a newer version of jaguk. Update jaguk to read it.`);
+  }
+}
+
 export class Store {
   readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
@@ -186,12 +195,19 @@ export class Store {
       // Another process may do this step while this one waits for the lock, so the version is read again inside it.
       this.db.exec("BEGIN IMMEDIATE");
       const version = stored();
-      if (version === 8) {
-        // Version 9 reads a command line in another way, and its tables are the same. Only what is worked out from
-        // a stored command changes, so the records stay: the index remembers sessions whose transcripts are gone,
-        // and a rebuild would lose them.
-        this.readCommandsAgain();
-        // Version 8 also cut short a command that it took for a reader. A transcript that is still there is read
+      if (version > SCHEMA_VERSION) {
+        this.db.exec("ROLLBACK");
+        this.db.close();
+        // A rebuild would lose the sessions whose transcripts are gone, so an older program leaves the index alone.
+        throw new NewerIndexError(file);
+      }
+      if (version === 8 || version === 9) {
+        // The records stay: the index remembers sessions whose transcripts are gone, and a rebuild would lose them.
+        // Version 9 reads a command line in another way, so what is worked out from a stored command changes.
+        if (version === 8) this.readCommandsAgain();
+        // Version 10 keeps what the agent had asked before a short prompt.
+        this.db.exec("ALTER TABLE prompt ADD COLUMN said TEXT");
+        // What an earlier version cut short or did not keep is in the transcript. One that is still there is read
         // again from its start at the next update, and replaces its records. One that is gone keeps them.
         this.db.prepare("UPDATE source SET mtime = -1, offset = ?").run(Number.MAX_SAFE_INTEGER);
       } else if (version !== SCHEMA_VERSION) {
@@ -321,9 +337,9 @@ export class Store {
         last_ts = MAX(session.last_ts, excluded.last_ts)`);
     for (const s of result.sessions) upsert.run(s.id, s.agent, s.cwd, s.branch, s.title, s.model, s.firstTs, s.lastTs);
     const prompt = this.q(
-      "INSERT OR REPLACE INTO prompt(source_id, seq, session_id, ts, text, sub) VALUES(?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO prompt(source_id, seq, session_id, ts, text, said, sub) VALUES(?, ?, ?, ?, ?, ?, ?)",
     );
-    for (const p of result.prompts) prompt.run(sourceId, p.seq, p.sessionId, p.ts, p.text, p.sub);
+    for (const p of result.prompts) prompt.run(sourceId, p.seq, p.sessionId, p.ts, p.text, p.said, p.sub);
     const mention = this.q("INSERT INTO mention(name, kind, ref_id, source_id) VALUES(?, ?, ?, ?)");
     const edit = this.q(`
       INSERT INTO edit(source_id, session_id, sub, ts, path, base, kind, tool, prompt_seq, model, added, removed, script, payload)
